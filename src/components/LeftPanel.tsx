@@ -12,14 +12,30 @@ import {
   Loader2,
   PanelLeft,
   Settings,
+  Search,
+  X,
 } from "lucide-react";
 import { useStore } from "../store";
 import { driverOf } from "../db/drivers";
-import { buildMenu, type MenuCtx } from "../db/menuItems";
+import type { DbKind } from "../db/drivers";
+import { buildMenu, previewTableRows, type MenuCtx } from "../db/menuItems";
 import ContextMenu from "./ContextMenu";
 
 /** 每一层一次渲染的条目数(长列表按需渲染,滚动到底自动追加下一批) */
 const PAGE_SIZE = 100;
+
+/** 类型筛选条：只列出当前连接里实际出现的 kind */
+const KIND_FILTERS: { kind: DbKind; label: string }[] = [
+  { kind: "sql", label: "关系型" },
+  { kind: "kv", label: "键值" },
+  { kind: "doc", label: "文档" },
+  { kind: "search", label: "检索" },
+  { kind: "vector", label: "向量" },
+  { kind: "ts", label: "时序" },
+  { kind: "graph", label: "图" },
+  { kind: "storage", label: "存储" },
+  { kind: "messaging", label: "消息" },
+];
 
 export default function LeftPanel() {
   const {
@@ -50,6 +66,19 @@ export default function LeftPanel() {
     const ka = a.group ? `0${a.group}` : "1";
     const kb = b.group ? `0${b.group}` : "1";
     return ka < kb ? -1 : ka > kb ? 1 : 0;
+  });
+
+  // 搜索 + 类型筛选:只在展示层过滤,分组结构与右键菜单保持原样
+  const [connQuery, setConnQuery] = useState("");
+  const [kindFilter, setKindFilter] = useState<"all" | DbKind>("all");
+  const query = connQuery.trim().toLowerCase();
+  const filtering = query.length > 0 || kindFilter !== "all";
+  const kinds = new Set((config?.connections ?? []).map((c) => driverOf(c.db_type).kind));
+  const visible = ordered.filter((c) => {
+    const driver = driverOf(c.db_type);
+    if (kindFilter !== "all" && driver.kind !== kindFilter) return false;
+    if (!query) return true;
+    return `${c.name} ${c.host} ${c.group} ${driver.label}`.toLowerCase().includes(query);
   });
 
   const listRef = useRef<HTMLDivElement>(null);
@@ -104,8 +133,42 @@ export default function LeftPanel() {
             <Plus size={14} />
           </button>
         </div>
+        <div className="conn-filters">
+          <div className="conn-search">
+            <Search size={13} />
+            <input
+              value={connQuery}
+              onChange={(e) => setConnQuery(e.target.value)}
+              placeholder="搜索连接、主机、分组"
+            />
+            {connQuery && (
+              <button className="icon-btn" title="清空搜索" onClick={() => setConnQuery("")}>
+                <X size={12} />
+              </button>
+            )}
+          </div>
+          {kinds.size > 1 && (
+            <div className="conn-kinds">
+              <button
+                className={`conn-kind${kindFilter === "all" ? " active" : ""}`}
+                onClick={() => setKindFilter("all")}
+              >
+                全部
+              </button>
+              {KIND_FILTERS.filter((k) => kinds.has(k.kind)).map((k) => (
+                <button
+                  key={k.kind}
+                  className={`conn-kind${kindFilter === k.kind ? " active" : ""}`}
+                  onClick={() => setKindFilter(kindFilter === k.kind ? "all" : k.kind)}
+                >
+                  {k.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <div className="conn-list" ref={listRef}>
-          {ordered.map((c, i) => {
+          {visible.map((c, i) => {
             const tree = dbTree[c.id];
             const expanded = tree?.expanded ?? false;
             const driver = driverOf(c.db_type);
@@ -113,8 +176,8 @@ export default function LeftPanel() {
             const dbs = driver.caps.databases ? (tree?.databases ?? []) : (tree?.databases ? [""] : []);
             const dbLimit = limitOf(`db:${c.id}`, dbs.length);
             // 分组头只在该组第一项前渲染；分组折叠时组内其余项不渲染
-            const groupStart = i === 0 || ordered[i - 1].group !== c.group;
-            const collapsed = c.group ? collapsedGroups[c.group] ?? false : false;
+            const groupStart = i === 0 || visible[i - 1].group !== c.group;
+            const collapsed = c.group && !filtering ? collapsedGroups[c.group] ?? false : false;
             if (c.group && collapsed && !groupStart) return null;
             const session = connSessions[c.id];
             return (
@@ -125,7 +188,7 @@ export default function LeftPanel() {
                     <Folder size={12} />
                     <span className="tree-label">{c.group}</span>
                     <span className="group-count">
-                      {ordered.filter((x) => x.group === c.group).length}
+                      {visible.filter((x) => x.group === c.group).length}
                     </span>
                   </div>
                 )}
@@ -296,7 +359,7 @@ export default function LeftPanel() {
                                   <div key={t.name}>
                                     <div
                                       className={`tree-row indent${driver.caps.databases ? 2 : 1}${tOpen ? " open" : ""}`}
-                                      onClick={() => selectTable(c.id, db, t.name)}
+                                      // 字段展开 / 收起只由左侧箭头控制，行本身不响应单击，避免双击预览时误触发
                                       onDoubleClick={driver.caps.browseMessages
                                         ? () => void useStore.getState().openMessaging(c.id, t.name)
                                         : driver.kind === "vector" && driver.caps.console
@@ -306,7 +369,12 @@ export default function LeftPanel() {
                                                 await useStore.getState().runSql(`POST /v2/vectordb/entities/query\n${JSON.stringify({ collectionName: t.name, filter: "", outputFields: ["*"], limit: 100 }, null, 2)}`);
                                               })();
                                             }
-                                          : undefined}
+                                          : driver.caps.sql
+                                            ? () => void previewTableRows({
+                                                kind: "table", conn: c, driver, database: db,
+                                                table: t.name, tableType: t.type,
+                                              })
+                                            : undefined}
                                       onContextMenu={(e) =>
                                         openMenu(e, {
                                           kind: "table",
@@ -318,19 +386,39 @@ export default function LeftPanel() {
                                         })
                                       }
                                     >
-                                      {loadingCols ? (
-                                        <Loader2 size={12} className="spin" />
-                                      ) : driver.caps.messaging ? (
-                                        <Radio size={12} />
-                                      ) : t.type === "view" ? (
+                                      {driver.caps.columns && (
+                                        <button
+                                          type="button"
+                                          className="tree-toggle"
+                                          title={tOpen ? "收起字段" : "展开字段"}
+                                          aria-label={tOpen ? `收起 ${t.name} 的字段` : `展开 ${t.name} 的字段`}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void selectTable(c.id, db, t.name);
+                                          }}
+                                          onDoubleClick={(e) => e.stopPropagation()}
+                                        >
+                                          {loadingCols ? (
+                                            <Loader2 size={12} className="spin" />
+                                          ) : tOpen ? (
+                                            <ChevronDown size={12} />
+                                          ) : (
+                                            <ChevronRight size={12} />
+                                          )}
+                                        </button>
+                                      )}
+                                      {t.type === "view" ? (
                                         <Eye size={12} />
                                       ) : t.type === "key" ? (
                                         <KeyRound size={12} />
+                                      ) : driver.caps.messaging ? (
+                                        <Radio size={12} />
                                       ) : (
                                         <Table2 size={12} />
                                       )}
-                                      <span className="tree-label">
+                                      <span className="tree-label" title={t.comment || undefined}>
                                         {t.name}
+                                        {t.comment ? <span className="tree-comment">{t.comment}</span> : null}
                                         {loadingCols ? " · 正在加载中…" : ""}
                                       </span>
                                       {!loadingCols && <span className="tree-tag">{t.type}</span>}
@@ -369,7 +457,14 @@ export default function LeftPanel() {
                                               })
                                             }
                                           >
-                                            <span className="tree-label">{col.name}</span>
+                                            <span className="tree-label">
+                                              {col.name}
+                                              {col.comment ? (
+                                                <span className="tree-comment" title={col.comment}>
+                                                  {col.comment}
+                                                </span>
+                                              ) : null}
+                                            </span>
                                             <span className="tree-tag">{col.data_type}</span>
                                             {col.key === "PRI" && <span className="tree-tag key">PK</span>}
                                           </div>
@@ -413,9 +508,11 @@ export default function LeftPanel() {
               </div>
             );
           })}
-          {ordered.length === 0 && (
+          {ordered.length === 0 ? (
             <div className="empty-hint">还没有连接,点击 + 新建</div>
-          )}
+          ) : visible.length === 0 ? (
+            <div className="empty-hint">没有匹配的连接</div>
+          ) : null}
         </div>
       </div>
 

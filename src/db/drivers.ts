@@ -156,6 +156,7 @@ const DRIVER_LIST: DriverMeta[] = [
   { type: "mqtt", label: "MQTT", kind: "messaging", defaultPort: 1883, color: "#ff8c42", dbLabel: "Broker", tableLabel: "主题", quote: "", caps: { ...BASE, messaging: true, produceMessages: true } },
   // ── storage：对象存储 ────────────────────────────────────────
   { type: "aliyun_oss", label: "阿里云 OSS", kind: "storage", defaultPort: 443, color: "#ff6a00", dbLabel: "Bucket", tableLabel: "对象", quote: "", caps: { ...BASE, databases: true, write: true, storage: true, objects: true, upload: true, download: true, presign: true } },
+  { type: "s3", label: "S3 / R2", kind: "storage", defaultPort: 443, color: "#569a31", dbLabel: "Bucket", tableLabel: "对象", quote: "", caps: { ...BASE, databases: true, write: true, storage: true, objects: true, upload: true, download: true, presign: true } },
   // ── sql：关系型 ──────────────────────────────────────────────
   { type: "mysql", label: "MySQL", kind: "sql", defaultPort: 3306, color: "#22c55e", dbLabel: "数据库", tableLabel: "表", quote: "`", createDialect: "mysql", caps: { ...SQL, editRows: true } },
   { type: "mariadb", label: "MariaDB", kind: "sql", defaultPort: 3306, color: "#16a34a", dbLabel: "数据库", tableLabel: "表", quote: "`", caps: SQL },

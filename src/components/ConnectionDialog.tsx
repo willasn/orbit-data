@@ -3,10 +3,14 @@ import { open as pickFile } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
 import { useStore } from "../store";
 import DbTypeIcon from "./DbTypeIcon";
+import { Search } from "lucide-react";
 import { defaultPortOf, driverOf } from "../db/drivers";
+import type { DbKind } from "../db/drivers";
 import type { ClickHouseConfig, Connection, KafkaConfig, MqttConfig, OssConfig } from "../types";
 
 const DEFAULT_OSS: OssConfig = { scheme: "https", sts_token: "" };
+/** S3 兼容默认值：path-style 兼容面最广（R2 / MinIO），AWS 用户可自行关闭 */
+const DEFAULT_S3: OssConfig = { scheme: "https", sts_token: "", region: "us-east-1", path_style: true };
 
 const DEFAULT_CLICKHOUSE: ClickHouseConfig = { scheme: "http" };
 
@@ -139,6 +143,17 @@ const TYPE_META = [
     ],
   },
   {
+    key: "s3", label: "S3 / R2", desc: "S3 兼容对象存储 · R2 / MinIO / AWS",
+    features: [
+      { title: "列表浏览", items: ["Bucket 切换", "分页", "对象详情", "列表缓存"] },
+      { title: "列表搜索", items: ["名称前缀、时间区间、排序"] },
+      { title: "对象操作", items: ["上传（多文件）、下载、删除"] },
+      { title: "预览", items: ["图片、常见文本"] },
+      { title: "分享", items: ["临时下载地址（SigV4）"] },
+      { title: "连接", items: ["AWS SigV4 签名", "Region / Path Style", "HTTPS 跳过证书校验", "连接测试"] },
+    ],
+  },
+  {
     key: "kafka", label: "Kafka", desc: "消息中间件 · Topic 与消费组",
     features: [
       { title: "消息浏览", items: ["earliest / latest / offset / timestamp、text / hex"] },
@@ -160,6 +175,18 @@ const TYPE_META = [
     ],
   },
 ] as const;
+
+/** 类型选择区的分组：按 drivers.ts 的 kind 归类，只影响展示顺序 */
+const TYPE_SECTIONS: { label: string; kinds: DbKind[] }[] = [
+  { label: "关系型", kinds: ["sql"] },
+  { label: "键值", kinds: ["kv"] },
+  { label: "文档与检索", kinds: ["doc", "search"] },
+  { label: "向量", kinds: ["vector"] },
+  { label: "时序", kinds: ["ts"] },
+  { label: "图", kinds: ["graph"] },
+  { label: "对象存储", kinds: ["storage"] },
+  { label: "消息", kinds: ["messaging"] },
+];
 
 export default function ConnectionDialog() {
   const { dialogOpen, closeDialog, saveConnection, config } = useStore();
@@ -184,6 +211,7 @@ export default function ConnectionDialog() {
   }));
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState("");
+  const [typeQuery, setTypeQuery] = useState("");
 
   useEffect(() => {
     setForm({
@@ -198,6 +226,16 @@ export default function ConnectionDialog() {
 
   const activeMeta = TYPE_META.find((t) => t.key === form.db_type) ?? TYPE_META[0];
   const featureCount = activeMeta.features.reduce((n, g) => n + g.items.length, 0);
+
+  const q = typeQuery.trim().toLowerCase();
+  const typeSections = TYPE_SECTIONS.map((s) => ({
+    label: s.label,
+    items: TYPE_META.filter(
+      (t) =>
+        s.kinds.includes(driverOf(t.key).kind) &&
+        (!q || `${t.label} ${t.desc} ${t.key}`.toLowerCase().includes(q)),
+    ),
+  })).filter((s) => s.items.length > 0);
 
   const setType = (t: Connection["db_type"]) => {
     setTestResult("");
@@ -215,17 +253,25 @@ export default function ConnectionDialog() {
         ...(driverOf(f.db_type).caps.localFile && !driverOf(t).caps.localFile ? { database: "" } : {}),
         ...(t === "mqtt" && f.host === "127.0.0.1" ? { host: "" } : {}),
         ...(t === "aliyun_oss" ? { host: "oss-cn-hangzhou.aliyuncs.com", port: 443 } : {}),
+        ...(t === "s3" ? { host: "", port: 443 } : {}),
         ...(f.db_type === "aliyun_oss" && t !== "aliyun_oss" && f.host.endsWith(".aliyuncs.com")
           ? { host: "127.0.0.1", username: "", password: "" }
           : {}),
         kafka: t === "kafka" ? f.kafka ?? { ...DEFAULT_KAFKA } : null,
         mqtt: t === "mqtt" ? f.mqtt ?? DEFAULT_MQTT() : null,
-        oss: t === "aliyun_oss" ? f.oss ?? { ...DEFAULT_OSS } : null,
+        oss: t === "aliyun_oss"
+          ? f.oss ?? { ...DEFAULT_OSS }
+          : t === "s3"
+            ? { ...DEFAULT_S3, ...(f.oss ?? {}) }
+            : null,
         clickhouse: t === "clickhouse" ? f.clickhouse ?? { ...DEFAULT_CLICKHOUSE } : null,
       };
     });
   };
   const isOss = form.db_type === "aliyun_oss";
+  const isS3 = form.db_type === "s3";
+  /** 对象存储（OSS / S3 兼容）共用 Bucket + 对象工作区 */
+  const isObjectStore = isOss || isS3;
   const isClickhouse = form.db_type === "clickhouse";
   /** 本地文件型（SQLite / DuckDB）：database 字段存文件路径，无主机 / 端口 / 认证 */
   const isLocalFile = driverOf(form.db_type).caps.localFile;
@@ -242,13 +288,13 @@ export default function ConnectionDialog() {
   };
   const isEs = form.db_type === "elasticsearch";
   const isMilvus = form.db_type === "milvus";
-  const oss = form.oss ?? DEFAULT_OSS;
+  const oss = form.oss ?? (isS3 ? DEFAULT_S3 : DEFAULT_OSS);
   const clickhouse = form.clickhouse ?? DEFAULT_CLICKHOUSE;
   const messaging = driverOf(form.db_type).caps.messaging;
   const isKafka = form.db_type === "kafka";
   const isMqtt = form.db_type === "mqtt";
   /** Kafka / MQTT 有专用 TLS 配置，OSS / ClickHouse 已有协议选择，其余类型使用通用 TLS 开关 */
-  const showTlsToggle = !isKafka && !isMqtt && !isOss && !isClickhouse;
+  const showTlsToggle = !isKafka && !isMqtt && !isObjectStore && !isClickhouse;
   /** 未设置时沿用历史默认：ES / SQL Server 默认加密，其余默认明文 */
   const tlsEnabled = form.tls ?? (isEs || form.db_type === "sqlserver");
   const setTls = (enabled: boolean) => {
@@ -305,7 +351,7 @@ export default function ConnectionDialog() {
         ...form,
         kafka: isKafka ? { ...kafka, bootstrap_servers: kafka.bootstrap_servers.map((s) => s.trim()).filter(Boolean) } : null,
         mqtt: isMqtt ? mqtt : null,
-        oss: isOss ? oss : null,
+        oss: isObjectStore ? oss : null,
         clickhouse: isClickhouse ? clickhouse : null,
       });
       setTestResult(`✓ ${res}`);
@@ -323,21 +369,42 @@ export default function ConnectionDialog() {
 
         <div className="conn-dialog-body">
           <div className="conn-type-list">
-            {TYPE_META.map((t) => (
-              <button
-                key={t.key}
-                className={`type-item${form.db_type === t.key ? " active" : ""}`}
-                onClick={() => setType(t.key)}
-              >
-                <span className="type-icon">
-                  <DbTypeIcon type={t.key} size={16} />
-                </span>
-                <span className="type-texts">
-                  <span className="type-name">{t.label}</span>
-                  <span className="type-desc">{t.desc}</span>
-                </span>
-              </button>
+            <div className="type-search-wrap">
+              <div className="type-search">
+                <Search size={13} />
+                <input
+                  value={typeQuery}
+                  onChange={(e) => setTypeQuery(e.target.value)}
+                  placeholder="搜索数据库类型"
+                />
+              </div>
+            </div>
+            {typeSections.map((s) => (
+              <div className="type-section" key={s.label}>
+                <div className="type-section-head">
+                  <span>{s.label}</span>
+                  <span className="type-section-count">{s.items.length}</span>
+                </div>
+                <div className="type-grid">
+                  {s.items.map((t) => (
+                    <button
+                      key={t.key}
+                      className={`type-item${form.db_type === t.key ? " active" : ""}`}
+                      title={t.desc}
+                      onClick={() => setType(t.key)}
+                    >
+                      <span className="type-icon">
+                        <DbTypeIcon type={t.key} size={15} />
+                      </span>
+                      <span className="type-name">{t.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             ))}
+            {typeSections.length === 0 && (
+              <div className="empty-hint">没有匹配的类型</div>
+            )}
           </div>
 
           <div className="conn-form">
@@ -388,13 +455,13 @@ export default function ConnectionDialog() {
                   <label>Client ID</label><input value={kafka.client_id} onChange={(e) => setKafka({ client_id: e.target.value })} />
                   <label>安全提示</label><span>配置含明文凭据；Git 同步请使用私有仓库。证书文件不会同步。</span>
                 </>
-              ) : isOss ? (
+              ) : isObjectStore ? (
                 <>
-                  <label>Endpoint（地域节点）*</label>
+                  <label>{isS3 ? "Endpoint *" : "Endpoint（地域节点）*"}</label>
                   <input
                     value={form.host}
                     onChange={(e) => setForm({ ...form, host: e.target.value })}
-                    placeholder="oss-cn-hangzhou.aliyuncs.com"
+                    placeholder={isS3 ? "<account>.r2.cloudflarestorage.com 或 s3.amazonaws.com" : "oss-cn-hangzhou.aliyuncs.com"}
                   />
                   <label>端口</label>
                   <input
@@ -411,13 +478,32 @@ export default function ConnectionDialog() {
                     <option value="http">http</option>
                   </select>
                   {oss.scheme === "https" && skipVerifyControl}
-                  <label>AccessKey ID *</label>
+                  {isS3 && (
+                    <>
+                      <label>Region *</label>
+                      <input
+                        value={oss.region ?? ""}
+                        onChange={(e) => setOss({ region: e.target.value })}
+                        placeholder="R2 填 auto；AWS 如 us-east-1"
+                      />
+                      <label>寻址方式</label>
+                      <label className="conn-check">
+                        <input
+                          type="checkbox"
+                          checked={!!oss.path_style}
+                          onChange={(e) => setOss({ path_style: e.target.checked })}
+                        />
+                        Path Style（MinIO / 自建服务建议开启）
+                      </label>
+                    </>
+                  )}
+                  <label>{isS3 ? "Access Key ID *" : "AccessKey ID *"}</label>
                   <input
                     value={form.username}
                     onChange={(e) => setForm({ ...form, username: e.target.value })}
-                    placeholder="建议使用仅有目标 Bucket 权限的 RAM 子账号"
+                    placeholder={isS3 ? "R2 API Token 的 Access Key ID 或 AWS AK" : "建议使用仅有目标 Bucket 权限的 RAM 子账号"}
                   />
-                  <label>AccessKey Secret *</label>
+                  <label>{isS3 ? "Secret Access Key *" : "AccessKey Secret *"}</label>
                   <input
                     type="password"
                     value={form.password}
@@ -429,7 +515,7 @@ export default function ConnectionDialog() {
                     onChange={(e) => setForm({ ...form, database: e.target.value })}
                     placeholder="可选，留空则列出账号下全部 Bucket"
                   />
-                  <label>STS Token</label>
+                  <label>{isS3 ? "Session Token" : "STS Token"}</label>
                   <input
                     type="password"
                     value={oss.sts_token}
@@ -630,7 +716,7 @@ export default function ConnectionDialog() {
                     color: driverOf(form.db_type).color,
                     kafka: isKafka ? { ...kafka, bootstrap_servers: kafka.bootstrap_servers.map((s) => s.trim()).filter(Boolean) } : null,
                     mqtt: isMqtt ? mqtt : null,
-                    oss: isOss ? oss : null,
+                    oss: isObjectStore ? oss : null,
                     clickhouse: isClickhouse ? clickhouse : null,
                   });
                 }}

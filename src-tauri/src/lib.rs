@@ -177,9 +177,13 @@ async fn oss_request(
 ) -> Result<serde_json::Value, String> {
     let conn = config.read()?.connections.into_iter().find(|c| c.id == conn_id)
         .ok_or("连接不存在")?;
-    if conn.db_type != "aliyun_oss" { return Err("该连接不支持对象存储操作".into()); }
+    if !matches!(conn.db_type.as_str(), "aliyun_oss" | "s3") { return Err("该连接不支持对象存储操作".into()); }
     if !sessions.snapshot().contains_key(&conn_id) { return Err("连接已断开，请重新连接".into()); }
-    db::oss::request(&conn, request).await
+    if conn.db_type == "s3" {
+        db::s3::request(&conn, request).await
+    } else {
+        db::oss::request(&conn, request).await
+    }
 }
 
 /// 对象上传 / 下载：本地路径由系统文件对话框提供，后端流式读写
@@ -192,9 +196,13 @@ async fn oss_transfer(
 ) -> Result<serde_json::Value, String> {
     let conn = config.read()?.connections.into_iter().find(|c| c.id == conn_id)
         .ok_or("连接不存在")?;
-    if conn.db_type != "aliyun_oss" { return Err("该连接不支持对象存储操作".into()); }
+    if !matches!(conn.db_type.as_str(), "aliyun_oss" | "s3") { return Err("该连接不支持对象存储操作".into()); }
     if !sessions.snapshot().contains_key(&conn_id) { return Err("连接已断开，请重新连接".into()); }
-    db::oss::transfer(&conn, request).await
+    if conn.db_type == "s3" {
+        db::s3::transfer(&conn, request).await
+    } else {
+        db::oss::transfer(&conn, request).await
+    }
 }
 
 #[tauri::command]
@@ -392,6 +400,18 @@ pub fn run() {
             app.manage(db::session::SessionStore::default());
             app.manage(db::mqtt::MqttManager::default());
             Ok(())
+        })
+        // macOS 下 Cmd+W / 关闭按钮只最小化窗口，不退出应用（Cmd+Q 仍可退出）
+        .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.minimize();
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (window, event);
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_config,

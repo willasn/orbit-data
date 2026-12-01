@@ -124,6 +124,7 @@ pub async fn list_tables(c: &Connection) -> Result<Vec<TableInfo>, String> {
         .map(|name| TableInfo {
             name,
             table_type: "key".into(),
+            comment: String::new(),
         })
         .collect();
     Ok(list)

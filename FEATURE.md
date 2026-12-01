@@ -1,6 +1,6 @@
 # FEATURE.md — 功能清单与开发进度
 
-> 更新日期: 2026-11-16 · 版本: v0.1.11 · 新增 SQLite 本地文件连接器（rusqlite / bundled，无需服务器；文件校验、表视图字段树、SELECT / PRAGMA / EXPLAIN / DDL / DML / 多语句脚本，`cargo test db::sqlite` 4 项通过，演示库与测试连接已保留，详见第 1.3 节）；此前 Milvus 连接器完成真实环境联调（HTTPS + 跳过证书校验 + 用户名密码鉴权，REST v2 全流程 5 项单测 + 端到端通过），集合右键新增「重命名集合」；此前 MongoDB 连接器（官方驱动、TLS、JSON 命令 / shell 子集、库集合字段元数据、doc 大类右键菜单，已通过真实环境联调）；六个根目录连接（OSS / ClickHouse / MySQL / Kafka / Elasticsearch / Redis）真实环境逐项回归并通过；补齐表级「索引与约束」「分区信息」、ES「集群健康」「分片 / 节点分布」；PostgreSQL 补齐跨 schema 表 / 视图 / 物化视图、列注释与完整类型、数组列展示，并修复限定名转义，新增 TLS 直连隧道以接入不支持 `SSLRequest` 协商的 TLS 终止型网关（真实环境联调通过）；修复 OSS 分页 `continuation-token` 未参与签名、ES 协议被 host 中残留 `https://` 覆盖的问题；此前右栏 SQL 编辑器调整（软换行 + 行号逐行对齐、按连接自动保存草稿、按连接归档 SQL 历史）、智能补全、OSS 对象浏览增强保持原样
+> 更新日期: 2026-11-19 · 版本: v0.1.13 · 新增左栏连接分类（搜索框 + 按 `driver.kind` 的类型筛选胶囊，与手动分组共存）与新建连接对话框的类型大类分组；此前新增 S3 兼容对象存储（SigV4，可直连 Cloudflare R2 / AWS S3 / MinIO 等，复用 OSS 对象工作区）；此前新增左栏表节点交互（表名左侧箭头展开 / 收起字段，双击表名预览前 100 行）与 SQLite 本地文件连接器（rusqlite / bundled，无需服务器；文件校验、表视图字段树、SELECT / PRAGMA / EXPLAIN / DDL / DML / 多语句脚本，`cargo test db::sqlite` 4 项通过，演示库与测试连接已保留，详见第 1.3 节）；此前 Milvus 连接器完成真实环境联调（HTTPS + 跳过证书校验 + 用户名密码鉴权，REST v2 全流程 5 项单测 + 端到端通过），集合右键新增「重命名集合」；此前 MongoDB 连接器（官方驱动、TLS、JSON 命令 / shell 子集、库集合字段元数据、doc 大类右键菜单，已通过真实环境联调）；六个根目录连接（OSS / ClickHouse / MySQL / Kafka / Elasticsearch / Redis）真实环境逐项回归并通过；补齐表级「索引与约束」「分区信息」、ES「集群健康」「分片 / 节点分布」；PostgreSQL 补齐跨 schema 表 / 视图 / 物化视图、列注释与完整类型、数组列展示，并修复限定名转义，新增 TLS 直连隧道以接入不支持 `SSLRequest` 协商的 TLS 终止型网关（真实环境联调通过）；修复 OSS 分页 `continuation-token` 未参与签名、ES 协议被 host 中残留 `https://` 覆盖的问题；此前右栏 SQL 编辑器调整（软换行 + 行号逐行对齐、按连接自动保存草稿、按连接归档 SQL 历史）、智能补全、OSS 对象浏览增强保持原样
 
 图例: [x] 已完成 · [~] 部分完成 · [ ] 规划中
 
@@ -21,8 +21,9 @@
 - [x] Redis: SCAN 键列表(循环扫描直到游标归零,上限 1 万键)、任意命令执行
 - [x] SQL Server: `sys.databases` 取用户库(排除四个系统库)、`sys.objects` 取表 / 视图、`sys.columns` 取列(含长度 / 精度、主键、MS_Description 注释)
 - [x] SQL Server: 查询执行与方言适配(取前 N 行用 `TOP n`、执行计划用 `SET SHOWPLAN_ALL ON`、标识符按 `[name]` 转义、`schema.table` 限定名)
-- [x] 对象树:连接 → 数据库 → 表/视图 → 字段(含类型、主键标记)
+- [x] 对象树:连接 → 数据库 → 表/视图 → 字段(含类型、主键标记、备注;备注过长自动截断显示省略号,悬停查看完整内容;MySQL / PG / SQL Server / ClickHouse 等 SQL 类驱动均返回字段备注)
 - [x] 对象树交互:连接行点击可折叠/再次展开(收起保留选中与已加载缓存)、多连接可同时展开
+- [x] 对象树表节点交互(2026-11-19):表名左侧箭头按钮展开 / 收起字段;双击表名预览前 100 行(SQL 类驱动,与右键「预览前 100 行」共用 `previewTableRows`)
 - [x] 对象树加载态:展开层级显示旋转图标 + 「正在加载中…」,失败显示「加载失败,点击重试」
 - [x] 对象树长列表按需渲染:各层级首屏 100 条,滚动到底或点击「加载更多(剩余 N)」增量追加
 - [x] 右键菜单框架:连接级统一 + 库级/表级按大类 + 列级统一(能力位 `caps` 驱动,见 [CONTEXT_MENU.md](./CONTEXT_MENU.md))
@@ -38,6 +39,7 @@
 - [x] 表级「索引与约束」「分区信息」已落地:MySQL / MariaDB / TiDB / OceanBase / Doris / StarRocks 用 `SHOW INDEX`、PostgreSQL / TimescaleDB 查 `pg_indexes`、SQL Server 查 `sys.indexes`、Oracle / DM 查 `all_indexes`、SQLite 用 `PRAGMA index_list`、DuckDB 查 `duckdb_indexes()`；分区信息支持 ClickHouse(`system.parts`)、Doris / StarRocks(`SHOW PARTITIONS`)、Hive(`SHOW PARTITIONS`)；不支持的类型菜单自动隐藏
 - [~] 其余库级 / 表级条目(库概览、导出 DDL、导出 CSV、各类写操作等):菜单中标注「规划中」
 - [x] 连接分组:连接配置 `group` 字段、左栏分组头(可折叠,组内缩进)、右键「移动到分组…」(留空移出分组)、折叠状态本地记忆
+- [x] 连接分类筛选(2026-11-19):左栏搜索框(匹配名称 / 主机 / 分组 / 类型)+ 按 `driver.kind` 的类型筛选胶囊(单选,与手动分组共存,筛选时组内计数同步、自动展开);新建连接对话框类型区按大类分组(关系型 / 键值 / 文档与检索 / 向量 / 时序 / 图 / 对象存储 / 消息)并支持类型搜索
 - [x] 连接 / 断开:右键「连接 / 断开连接」、左栏状态点(绿=已连接)、断开后清空该连接元数据缓存、断开态执行 SQL 自动重连
 - [ ] SSH 隧道 / 通用数据库 SSL 连接参数（Kafka 专用 SSL / SASL 见第 8 节）
 - [x] ClickHouse: HTTP 接口（默认 8123，HTTPS 8443）、用户名 / 密码、`SELECT version()` 连接测试、对象树、SQL 执行、建库与建表设计器（详见第 11 节）
@@ -214,6 +216,15 @@
 - [x] 临时下载地址：15 分钟 / 1 小时 / 8 小时，展示失效时间，支持复制与浏览器打开；STS 场景附加 `security-token`
 - [x] 新增命令 `oss_request` / `oss_transfer` 与 `tauri-plugin-dialog` 权限（dialog:allow-open / allow-save）
 - [ ] Bucket 创建 / 删除、分片上传与断点续传、批量删除、移动 / 重命名、传输进度与取消
+
+### 10.1 S3 兼容对象存储（v0.1.13，2026-11-19）
+
+- [x] 新增 `s3` 类型：AWS Signature V4（HMAC-SHA256）签名，覆盖 Cloudflare R2（Region 填 `auto`）、AWS S3、MinIO、腾讯 COS 等 S3 兼容服务
+- [x] 后端 `src-tauri/src/db/s3.rs`：ListBuckets / HeadBucket 连接测试、ListObjectsV2 前缀分页、HeadObject、DeleteObject、SigV4 预签名下载地址、流式上传（先流式计算 SHA-256）与下载；错误信息按 `InvalidAccessKeyId` / `SignatureDoesNotMatch` / `AccessDenied` / `NoSuchBucket` 给出排查提示
+- [x] 连接配置：Endpoint、端口、https / http、Region、Path Style（MinIO / 自建建议开启）、Access Key ID / Secret、默认 Bucket、可选 Session Token、HTTPS 跳过证书校验
+- [x] 复用 `StorageWorkspace`：Bucket 切换、前缀搜索、时间区间筛选、名称 / 时间排序、分页、对象详情、图片 / 文本预览、上传下载删除、临时下载地址
+- [x] `oss_request` / `oss_transfer` 命令按 `db_type` 分发到 `db::s3`，未新增命令
+- [ ] 分片上传 / 断点续传、Bucket 管理、对象复制 / 移动（与 OSS 的限制一致）
 
 ## 11. ClickHouse（v0.1.7，2026-11-10）
 

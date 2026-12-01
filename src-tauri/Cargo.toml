@@ -53,9 +53,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "1"
 base64 = "0.22"
-# 阿里云 OSS：V1 签名（HMAC-SHA1）
+# 对象存储：OSS V1 签名（HMAC-SHA1）/ S3 SigV4（HMAC-SHA256）
 hmac = "0.12"
 sha1 = "0.10"
+sha2 = "0.10"
 mime_guess = "2"
 # MongoDB：官方驱动，默认启用 rustls TLS
 mongodb = "3.10"

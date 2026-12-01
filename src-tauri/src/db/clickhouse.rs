@@ -276,7 +276,7 @@ pub async fn list_tables(c: &Connection, database: &str) -> Result<Vec<TableInfo
     let rows = fetch_rows(
         c,
         &db,
-        "SELECT name, engine FROM system.tables WHERE database = {db:String} ORDER BY name",
+        "SELECT name, engine, comment FROM system.tables WHERE database = {db:String} ORDER BY name",
         &[("param_db", db.clone())],
     )
     .await?;
@@ -291,6 +291,7 @@ pub async fn list_tables(c: &Connection, database: &str) -> Result<Vec<TableInfo
             Some(TableInfo {
                 name,
                 table_type: table_kind(&engine).to_string(),
+                comment: row.get(2).map(value_text).unwrap_or_default(),
             })
         })
         .collect())

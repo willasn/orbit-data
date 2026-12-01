@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
-import { ArrowLeft, Plus, Trash2, Star, RefreshCw, Save, Zap, GitBranch, Bot, Check, Info } from "lucide-react";
+import { ArrowLeft, Plus, Trash2, Star, RefreshCw, Save, Zap, GitBranch, Bot, Check, Info, Mail } from "lucide-react";
 import { api } from "../api";
 import { useStore } from "../store";
 import { AUTO_CHECK_UPDATE_KEY } from "./AutoUpdateBanner";
@@ -263,6 +263,12 @@ export default function SettingsView() {
               />
               <span className="about-switch-box"><Check size={12} strokeWidth={3} /></span>
             </label>
+          </div>
+          <div className="about-row about-contact-row">
+            <span>联系方式 / 反馈邮箱</span>
+            <a className="about-contact-mail" href="mailto:zely@panpan.com">
+              <Mail size={14} /> zely@panpan.com
+            </a>
           </div>
         </section>
         <section className="settings-card">

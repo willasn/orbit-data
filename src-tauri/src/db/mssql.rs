@@ -168,8 +168,11 @@ pub async fn list_tables(c: &Connection, database: &str) -> Result<Vec<TableInfo
     let rows = fetch_all(
         &mut client,
         "SELECT s.name AS schema_name, o.name AS object_name, \
-         CASE o.type WHEN 'V' THEN 'view' ELSE 'table' END AS object_type \
+         CASE o.type WHEN 'V' THEN 'view' ELSE 'table' END AS object_type, \
+         CAST(ep.value AS NVARCHAR(4000)) AS comment \
          FROM sys.objects o INNER JOIN sys.schemas s ON s.schema_id = o.schema_id \
+         LEFT JOIN sys.extended_properties ep \
+           ON ep.class = 1 AND ep.major_id = o.object_id AND ep.minor_id = 0 AND ep.name = 'MS_Description' \
          WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0 \
          ORDER BY s.name, o.name",
     )
@@ -186,6 +189,7 @@ pub async fn list_tables(c: &Connection, database: &str) -> Result<Vec<TableInfo
                     format!("{schema}.{name}")
                 },
                 table_type: text(r, 2),
+                comment: text(r, 3),
             }
         })
         .filter(|t| !t.name.is_empty())

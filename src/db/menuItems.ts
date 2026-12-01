@@ -922,16 +922,19 @@ const DB_ITEMS: Record<string, Items<DbCtx>> = {
 
 /* ────────────────── 表级（按大类） ────────────────── */
 
+/** 预览前 100 行：左栏双击表名与右键菜单共用 */
+export async function previewTableRows(c: TableCtx) {
+  await prepare(c);
+  const { top, tail } = limitSql(c.conn, 100);
+  await st().runSql(`SELECT ${top}* FROM ${ident(c, c.table)}${tail}`);
+}
+
 const SQL_TABLE_ITEMS: Items<TableCtx> = [
   {
     id: "t.preview",
     label: "预览前 100 行",
     when: (c) => c.driver.caps.sql,
-    run: async (c) => {
-      await prepare(c);
-      const { top, tail } = limitSql(c.conn, 100);
-      await st().runSql(`SELECT ${top}* FROM ${ident(c, c.table)}${tail}`);
-    },
+    run: previewTableRows,
   },
   {
     id: "t.structure",

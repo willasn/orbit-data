@@ -110,7 +110,7 @@ pub async fn list_databases(c: &Connection) -> Result<Vec<String>, String> {
 pub async fn list_tables(c: &Connection, database: &str) -> Result<Vec<TableInfo>, String> {
     let value = request(c, "collections/list", json!({"dbName": database_name(c, database)})).await?;
     Ok(names(&value)?.into_iter().map(|name| TableInfo {
-        name, table_type: "collection".into(),
+        name, table_type: "collection".into(), comment: String::new(),
     }).collect())
 }
 

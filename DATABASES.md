@@ -1,6 +1,6 @@
 # DATABASES.md — 数据库支持列表
 
-> 更新日期: 2026-11-10 · 版本: v0.1.7 · ClickHouse 完成 ①②③ 三层（`clickhouse.rs` 后端连接器 + 创建入口 + 能力注册表），走 HTTP 接口（8123 / HTTPS 8443），已在 ClickHouse 26.8 真实环境完成冒烟；此前的 SQL Server、messaging / Kafka、storage / 阿里云 OSS 与 6 种国产 / 信创数据库登记保持不变
+> 更新日期: 2026-11-19 · 版本: v0.1.13 · 新增 **S3 / R2**（S3 兼容对象存储，SigV4，v0.1.13 通过编译与类型检查，真实 Bucket 联调待进行）；自 v0.1.7 以来新增四个 ✅：**Milvus**（v0.1.9，2026-11-16 TLS 真实环境联调通过）、**MongoDB**（2026-11-13 真实环境联调通过）、**MQTT**（v0.1.7，2026-11-15 私有 Broker 全功能回归 16 项通过）、**SQLite**（v0.1.11，2026-11-16 `cargo test` 通过 + 演示库验证）；其余登记保持不变
 > 本文件是「哪些数据库能用、用到什么程度」的唯一清单。能力位与菜单设计见 [CONTEXT_MENU.md](./CONTEXT_MENU.md)，功能进度见 [FEATURE.md](./FEATURE.md)。
 > 各连接类型的长期说明（配置、层级、界面操作、安全与测试）按类型拆分到 [docs/data-sources/](./docs/data-sources/)，当前已建立 [阿里云 OSS](./docs/data-sources/aliyun-oss.md) 与 [ClickHouse](./docs/data-sources/clickhouse.md)；后续新增类型在同一目录按 `<db_type>.md` 补充。
 
@@ -21,27 +21,27 @@
 | ② 新建连接入口 | `src/components/ConnectionDialog.tsx` 的 `TYPE_META` | 界面上选不到该类型 |
 | ③ 能力注册表 / 菜单 | `src/db/drivers.ts`、`src/db/menuItems.ts` | 菜单文案与操作集不对 |
 
-三者必须都齐才算已支持。当前 MySQL / PostgreSQL / SQL Server / ClickHouse / Redis / Elasticsearch / Kafka 的 ①②③ 齐全；Elasticsearch 当前限定只读浏览与查询，SQL Server 与 Kafka 的真实环境 / 集群验收仍待进行，ClickHouse 已在 26.8 上完成真实环境联调。
+三者必须都齐才算已支持。当前 ①②③ 齐全的类型共 13 种：MySQL / PostgreSQL / SQL Server / ClickHouse / SQLite / Redis / MongoDB / Elasticsearch / Milvus / Kafka / MQTT / 阿里云 OSS / S3（R2 / MinIO 等）。其中 Elasticsearch 限定只读浏览与查询；SQL Server 与 Kafka 的真实环境 / 集群验收仍待进行；ClickHouse（26.8）、Milvus（TLS）、MongoDB（TLS）、MQTT（私有 Broker）已完成真实环境联调。
 
 ---
 
 ## 二、总览（按大类）
 
-按 `src/db/drivers.ts` 的 `DRIVER_LIST` 实际计数：**38 种、9 大类**（不含未知类型兜底；RabbitMQ / RocketMQ / Pulsar 未注册）。Kafka 代码已完成并通过编译检查，仍单独计入「待集群验收」列，避免将编译通过误视为真实集群验收通过。
-另登记 6 种国产 / 信创数据库：达梦 DM、人大金仓 Kingbase、南大通用 GBase、神舟通用 Oscar（信创四大）以及 PolarDB、openGauss —— 均为仅注册，详见 [3.11](#311-国产--信创数据库暂无后端连接器)。
+按 `src/db/drivers.ts` 的 `DRIVER_LIST` 实际计数：**40 种、9 大类**（不含未知类型兜底；RabbitMQ / RocketMQ / Pulsar 未注册）。Kafka 代码已完成并通过编译检查，仍单独计入「待集群验收」列，避免将编译通过误视为真实集群验收通过。
+另登记 6 种国产 / 信创数据库：达梦 DM、人大金仓 Kingbase、南大通用 GBase、神舟通用 Oscar（信创四大）以及 PolarDB、openGauss —— 均为仅注册或协议兼容，详见 [3.11](#311-国产--信创数据库暂无后端连接器)。
 
 | 大类 `kind` | 已支持 | 协议兼容（未验证） | 已注册待实现 | 实现中 / 待验收 | 小计 |
 |---|---|---|---|---|---|
-| `sql` 关系型 / OLAP / 文件型 | 3 | 7 | 11 | 0 | 21 |
+| `sql` 关系型 / OLAP / 文件型 | 5 | 7 | 9 | 0 | 21 |
 | `kv` 键值缓存 | 1 | 2 | 1 | 0 | 4 |
-| `doc` 文档 | 0 | 0 | 1 | 0 | 1 |
-| `vector` 向量 | 0 | 0 | 2 | 0 | 2 |
+| `doc` 文档 | 1 | 0 | 0 | 0 | 1 |
+| `vector` 向量 | 1 | 0 | 1 | 0 | 2 |
 | `search` 全文检索 | 1 | 0 | 1 | 0 | 2 |
 | `ts` 时序 | 0 | 1 | 3 | 0 | 4 |
 | `graph` 图 | 0 | 0 | 2 | 0 | 2 |
-| `messaging` 消息流 / 消息队列 | 0 | 0 | 0 | 1 | 1 |
-| `storage` 对象存储 | 1 | 0 | 0 | 0 | 1 |
-| **合计** | **6** | **10** | **21** | **1** | **38** |
+| `messaging` 消息流 / 消息队列 | 1 | 0 | 0 | 1 | 2 |
+| `storage` 对象存储 | 2 | 0 | 0 | 0 | 2 |
+| **合计** | **12** | **10** | **17** | **1** | **40** |
 
 ---
 
@@ -84,8 +84,8 @@
 
 | 类型 | 标签 | 默认端口 | 后端 | 入口 | 菜单 | 状态 | 说明 |
 |---|---|---|---|---|---|---|---|
-| `sqlite` | SQLite | — | — | — | ✅ | 🔵 | 本地文件库，`caps.databases: false`（单库，无需选库）；连接表单仍是主机/端口模式，未做文件选择适配 |
-| `duckdb` | DuckDB | — | — | — | ✅ | 🔵 | 同上 |
+| `sqlite` | SQLite | — | ✅ | ✅ | ✅ | ✅ | `rusqlite` + bundled libsqlite3，无系统依赖；连接表单为文件路径输入 + 系统文件选择器（`.db/.sqlite/.sqlite3/.db3`），`database` 字段存绝对路径（支持 `~/` 展开）；表 / 视图直挂连接（`sqlite_master`，过滤 `sqlite_%`），字段来自 `PRAGMA table_info`；SQL 查询、预览、EXPLAIN、索引查看（`PRAGMA index_list`）可用；结果集编辑与建表设计器未开放；`cargo test db::sqlite` 4 项通过，演示库已保留 |
+| `duckdb` | DuckDB | — | — | — | ✅ | 🔵 | 同本地文件型定位，未实现 |
 
 ### 3.4 `kv` — 键值 / 缓存
 
@@ -100,13 +100,13 @@
 
 | 类型 | 标签 | 默认端口 | 后端 | 入口 | 菜单 | 状态 | 说明 |
 |---|---|---|---|---|---|---|---|
-| `mongodb` | MongoDB | 27017 | ✅ | ✅ | ✅ | ✅ | 数据库 → 集合 → 字段（采样 50 篇文档推断）；JSON 命令 + shell 子集、TLS、聚合 / 统计 / 索引；导入导出待落地 |
+| `mongodb` | MongoDB | 27017 | ✅ | ✅ | ✅ | ✅ | 官方 Rust 驱动（`mongodb` 3.x，rustls TLS / 跳过证书校验，认证库默认 `admin`）；数据库 → 集合 → 字段（采样 50 篇推断）；JSON 命令 + shell 子集双写法，游标自动翻页；读写命令与库级 / 集合级右键菜单齐备；导入导出灰显；2026-11-13 TLS 真实环境联调通过 |
 
 ### 3.6 `vector` — 向量
 
 | 类型 | 标签 | 默认端口 | 后端 | 入口 | 菜单 | 状态 | 说明 |
 |---|---|---|---|---|---|---|---|
-| `milvus` | Milvus | 19530 | — | — | ✅ | 🔵 | 有库层 → Collection → field；`vectorSearch / loadRelease` 待落地 |
+| `milvus` | Milvus | 19530 | ✅ | ✅ | ✅ | ✅ | REST v2（默认 HTTP 19530，HTTPS / 跳过证书校验、用户名密码或 Token）；数据库 → Collection → 字段（主键 / 类型 / 向量维度）；标量过滤查询、向量检索、混合检索、按 ID 获取；插入 / Upsert / 按过滤表达式删除；建库 / 建集合 / 删除 / 重命名、Schema / 统计 / 索引 / 分区列表、加载与释放；查询上限 1000 行；2026-11-16 TLS 真实环境联调全部通过 |
 | `qdrant` | Qdrant | 6333 | — | — | ✅ | 🔵 | 无库层，Collection 直挂连接 |
 
 ### 3.7 `search` — 全文检索
@@ -139,8 +139,9 @@
 | 类型 | 标签 | 默认端口 | 后端 | 入口 | 菜单 | 状态 | 说明 |
 |---|---|---|---|---|---|---|---|
 | `kafka` | Kafka | 9092 | ✅ | ✅ | ✅ | 代码完成，集群联调待验证 | rdkafka / librdkafka；无库层，连接 → Topic；Partition 在详情展示，不是列；独立消息工作区，不执行 SQL |
+| `mqtt` | MQTT | 1883 | ✅ | ✅ | ✅ | ✅ | rumqttc；协议 `mqtt` / `mqtts` / `ws` / `wss`（WebSocket 路径 `/mqtt`）、Client ID、用户名密码、Keep Alive、Clean Start / 会话过期（5.0）、遗嘱消息、TLS（自定义 CA / 客户端证书 / 跳过校验）；独立消息工作区：订阅（`+` / `#` 通配符、QoS 0/1/2、Retain、No Local / Retain As Published / Retain Handling）、发布（text / Base64 / Hex、用户属性）、消息缓冲 2000 条；2026-11-15 私有 Broker 全功能回归 16 项通过；消息工作区之外不执行 SQL |
 
-本大类代表还包括 RabbitMQ、RocketMQ、Pulsar，但本版本仅实施 Kafka，其他三种未注册、无连接器或创建入口；不宣称协议兼容。
+本大类代表还包括 RabbitMQ、RocketMQ、Pulsar，本版本已实施 Kafka 与 MQTT，其他三种未注册、无连接器或创建入口；不宣称协议兼容。
 
 Kafka 本版本已实现功能（前后端编译检查通过，真实集群验收待完成，详见 `FEATURE.md`）：
 
@@ -154,7 +155,7 @@ Kafka 本版本已实现功能（前后端编译检查通过，真实集群验�
 
 ### 3.11 国产 / 信创数据库（暂无后端连接器）
 
-本次登记口径收窄：**只保留信创四大 + 两个最常用**共 **6 种**（另有大量国产产品未登记，见本节末尾）。它们**只完成 ③ 能力注册表**：端口、层级叫法、标识符引号与 `caps` 已在 `src/db/drivers.ts` 定义，右键菜单可按大类渲染；**① 后端连接器与 ② 新建连接入口均未开放**，创建入口仍只能选 MySQL / PostgreSQL / SQL Server / Redis / Elasticsearch / Kafka。
+本次登记口径收窄：**只保留信创四大 + 两个最常用**共 **6 种**（另有大量国产产品未登记，见本节末尾）。它们**最多只完成 ③ 能力注册表**：端口、层级叫法、标识符引号与 `caps` 已在 `src/db/drivers.ts` 定义，右键菜单可按大类渲染；**① 后端连接器与 ② 新建连接入口均未开放**，创建入口目前为第一节列出的 12 种已支持类型。
 
 | 类型 `db_type` | 名称 | 大类 | 默认端口 | 协议族 | 状态 | 现在怎么用 |
 |---|---|---|---|---|---|---|
@@ -180,6 +181,7 @@ Kafka 本版本已实现功能（前后端编译检查通过，真实集群验�
 | 类型 | 标签 | 默认端口 | 后端 | 入口 | 菜单 | 状态 | 说明 |
 |---|---|---|---|---|---|---|---|
 | `aliyun_oss` | 阿里云 OSS | 443 | ✅ | ✅ | ✅ | ✅ | Endpoint + AK/Secret + 可选 STS；连接 → Bucket；对象在独立工作区浏览，支持前缀分页、名称 / 时间正倒序、上传下载删除与临时下载地址；不执行 SQL |
+| `s3` | S3 / R2 | 443 | ✅ | ✅ | ✅ | ✅ | AWS SigV4；Endpoint + Region + Path Style + AK/Secret + 可选 Session Token；覆盖 Cloudflare R2（Region `auto`）、AWS S3、MinIO、腾讯 COS；其余交互与 OSS 共用对象工作区；不执行 SQL；真实 Bucket 联调待进行 |
 
 详细说明（配置字段、权限要求、交互、排序限制、测试清单）见 [docs/data-sources/aliyun-oss.md](./docs/data-sources/aliyun-oss.md)。
 
@@ -192,24 +194,24 @@ Kafka 本版本已实现功能（前后端编译检查通过，真实集群验�
 | 能力 | 已落地 | 未落地（`planned`） |
 |---|---|---|
 | 连接测试 / 保存 / 编辑 / 删除 / 分组 | ✅ | — |
-| 对象树：库 → 表/视图/键 → 列 | ✅ MySQL / PG / SQL Server / Redis | 其余类型 |
-| 查询执行 + 结果表格 + 图表 | ✅ MySQL / PG | Redis 走命令结果表格 |
-| 控制台模式 `console` | ✅ Redis / MongoDB | InfluxDB / Prometheus / Neo4j / Nebula |
-| 预览前 100 行、查看结构、SELECT 模板、EXPLAIN、行计数 | ✅ MySQL / PG / SQL Server（`sql` 大类共用实现，SQL 按方言生成） | 其余 SQL 类型因无连接器不可用 |
-| 查看 / 导出 DDL `ddl` | ✅ MySQL（含视图）；`(查看结构)` PG | ClickHouse / Oracle 等方言 |
-| 新建数据库 / 新建表 `write` | ✅ MySQL / PG | 其余类型 |
-| 删除库 / 清空库 | ✅ MySQL / PG / Redis | 其余大类 |
+| 对象树：库 → 表/视图/键 → 列 | ✅ MySQL / PG / SQL Server / ClickHouse / SQLite / Redis / MongoDB / Elasticsearch / Milvus / Kafka / MQTT / OSS（各按类型实际层级） | 其余类型 |
+| 查询执行 + 结果表格 + 图表 | ✅ MySQL / PG / SQL Server（待验收）/ ClickHouse / SQLite；MongoDB / Milvus / ES 走控制台命令 | Redis 走命令结果表格 |
+| 控制台模式 `console` | ✅ Redis / MongoDB / Milvus / Elasticsearch | InfluxDB / Prometheus / Neo4j / Nebula |
+| 预览前 100 行、查看结构、SELECT 模板、EXPLAIN、行计数 | ✅ MySQL / PG / SQL Server / ClickHouse / SQLite（`sql` 大类共用实现，SQL 按方言生成） | 其余 SQL 类型因无连接器不可用 |
+| 查看 / 导出 DDL `ddl` | ✅ MySQL（含视图）；查看结构：PG（information_schema）/ SQLite（`pragma_table_info()`） | 导出 DDL 仍灰显；Oracle 等方言 |
+| 新建数据库 / 新建表 `write` | ✅ MySQL / PG / ClickHouse（Engine + ORDER BY 建表设计器）/ Milvus（建库与 Quick Setup 建集合） | 其余类型 |
+| 删除库 / 清空库 | ✅ MySQL / PG / Redis / Milvus（删库 / 删集合，需名称确认） | 其余大类 |
 | KV 查看值 / TTL / 重命名 / 持久化 / 删除键 `ttl` `keyTypes` | ✅ Redis | Memcached |
 | 列统计 `stats` | ⚪ 菜单灰显 | 全部类型 |
-| 分区 `partition` / 物化视图 `mv` / 索引 `index` | ⚪ 菜单灰显 | CK / Doris / Hive / PG |
+| 分区 `partition` / 物化视图 `mv` / 索引 `index` | ✅ 索引查看：MySQL 系 / PG / SQL Server / SQLite（`PRAGMA index_list`）；分区信息：ClickHouse（`system.parts`）；Milvus 索引 / 分区列表 | 物化视图；Doris / StarRocks / Hive 分区（无连接器） |
 | 导出 CSV / DDL | ⚪ 菜单灰显 | 全部类型 |
 | 聚合管道 `aggregate` / 字段采样 `sample` | ✅ MongoDB | 其余文档型 |
-| 向量检索 `vectorSearch` / 加载释放 `loadRelease` | ⚪ | Milvus / Qdrant |
-| 映射 `mapping` / 集群健康 `clusterHealth` | ⚪ | ES / OpenSearch |
+| 向量检索 `vectorSearch` / 加载释放 `loadRelease` | ✅ Milvus（向量 / 混合检索模板、加载状态、加载 / 释放） | Qdrant |
+| 映射 `mapping` / 集群健康 `clusterHealth` | ✅ Elasticsearch（Mapping/Settings 查看、控制台集群健康） | OpenSearch |
 | 时间范围 `timeRange` / 保留策略 `retention` | ⚪ | InfluxDB / TDengine / TimescaleDB |
 | 子图可视化 `subgraph` | ⚪ | Neo4j / NebulaGraph |
-| 本地文件选择 `localFile` | ⚪ | SQLite / DuckDB |
-| 消息工作区 `messaging` / 浏览 `browseMessages` / 生产 `produceMessages` | [~] Kafka 实现中，未验收 | RabbitMQ / RocketMQ / Pulsar 未注册、未实施 |
+| 本地文件选择 `localFile` | ✅ SQLite（文件路径 + 系统文件选择器） | DuckDB |
+| 消息工作区 `messaging` / 浏览 `browseMessages` / 生产 `produceMessages` | ✅ MQTT（订阅 / 发布 / QoS / Retain / 遗嘱 / MQTT 5，真实 Broker 回归通过）；Kafka 代码完成未验收 | RabbitMQ / RocketMQ / Pulsar 未注册、未实施 |
 | Topic 管理 `topicManagement` / 消费组 `consumerGroups` / 位点重置 `resetOffsets` | [~] Kafka 实现中，重置仅 inactive group | OAuth / Kerberos / ACL / 重分配未实施 |
 
 ---

@@ -9,6 +9,7 @@ pub mod mysql;
 pub mod oss;
 pub mod pg;
 pub mod redis;
+pub mod s3;
 pub mod session;
 pub mod sqlite;
 
@@ -21,6 +22,9 @@ pub struct TableInfo {
     /// table | view | key
     #[serde(rename = "type")]
     pub table_type: String,
+    /// 表 / 视图备注（COMMENT），无备注时为空串
+    #[serde(default)]
+    pub comment: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -258,6 +262,7 @@ pub async fn test_connection(c: &Connection) -> Result<String, String> {
             "kafka" => kafka::test(c).await,
             "mqtt" => mqtt::test(c).await,
             "aliyun_oss" => oss::test(c).await,
+            "s3" => s3::test(c).await,
             other => Err(format!("不支持的数据库类型: {other}")),
         }
     })
@@ -282,6 +287,11 @@ pub async fn list_databases(c: &Connection) -> Result<Vec<String>, String> {
             buckets.sort();
             Ok(buckets)
         }
+        "s3" => {
+            let mut buckets = s3::list_bucket_names(c).await?;
+            buckets.sort();
+            Ok(buckets)
+        }
         other => Err(format!("不支持的数据库类型: {other}")),
     }
 }
@@ -300,6 +310,7 @@ pub async fn list_tables(c: &Connection, database: &str) -> Result<Vec<TableInfo
         "kafka" => kafka::tables(c).await,
         "mqtt" => Ok(vec![]),
         "aliyun_oss" => Ok(vec![]),
+        "s3" => Ok(vec![]),
         other => Err(format!("不支持的数据库类型: {other}")),
     }
 }
@@ -340,7 +351,7 @@ pub async fn run_query(
         "redis" => Err("Redis 请在对话或命令面板中使用 Redis 命令".into()),
         "kafka" => Err("Kafka 请使用消息工作区，不支持 SQL 执行".into()),
         "mqtt" => Err("MQTT 请使用消息工作区，不支持 SQL 执行".into()),
-        "aliyun_oss" => Err("对象存储请使用 OSS 工作区，不支持 SQL 执行".into()),
+        "aliyun_oss" | "s3" => Err("对象存储请使用 OSS 工作区，不支持 SQL 执行".into()),
         other => Err(format!("不支持的数据库类型: {other}")),
     }
 }

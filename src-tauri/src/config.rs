@@ -49,14 +49,18 @@ pub struct ClickHouseConfig {
     pub scheme: String,
 }
 
-/// 对象存储（阿里云 OSS）连接参数
+/// 对象存储（阿里云 OSS / S3 兼容）连接参数
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct OssConfig {
     /// https | http，默认 https
     pub scheme: String,
-    /// 可选：STS 临时凭据 token
+    /// 可选：STS / 临时凭据 token
     pub sts_token: String,
+    /// S3 兼容存储的区域（R2 填 auto，AWS 填如 us-east-1）
+    pub region: String,
+    /// S3 兼容存储使用 path-style（MinIO 等自建服务建议开启）
+    pub path_style: bool,
 }
 
 /// 数据库连接配置

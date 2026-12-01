@@ -121,7 +121,13 @@ pub async fn list_tables(c: &Connection, database: &str) -> Result<Vec<TableInfo
         database.to_string()
     };
     let pool = connect(c, &db).await?;
-    let rows = sqlx::query("SHOW FULL TABLES")
+    let sql = format!(
+        "SELECT TABLE_NAME, TABLE_TYPE, TABLE_COMMENT \
+         FROM information_schema.tables \
+         WHERE TABLE_SCHEMA = '{}' ORDER BY TABLE_NAME",
+        db.replace('\'', "''")
+    );
+    let rows = sqlx::query(&sql)
         .fetch_all(&pool)
         .await
         .map_err(|e| format!("获取表列表失败: {e}"))?;
@@ -132,6 +138,7 @@ pub async fn list_tables(c: &Connection, database: &str) -> Result<Vec<TableInfo
             table_type: metadata_text(r, 1)
                 .to_lowercase()
                 .replace("base table", "table"),
+            comment: metadata_text(r, 2),
         })
         .collect())
 }

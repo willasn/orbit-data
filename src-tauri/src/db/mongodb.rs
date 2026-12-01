@@ -141,6 +141,7 @@ pub async fn list_tables(c: &Connection, database: &str) -> Result<Vec<TableInfo
         tables.push(TableInfo {
             name: spec.name,
             table_type: table_type.into(),
+            comment: String::new(),
         });
     }
     tables.sort_by(|a, b| a.name.cmp(&b.name));

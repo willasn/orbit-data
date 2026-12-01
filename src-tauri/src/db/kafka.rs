@@ -790,6 +790,7 @@ pub async fn tables(c: &Connection) -> Result<Vec<TableInfo>, String> {
             t["name"].as_str().map(|name| TableInfo {
                 name: name.into(),
                 table_type: "topic".into(),
+                comment: String::new(),
             })
         })
         .collect())

@@ -114,6 +114,7 @@ pub async fn list_tables(c: &Connection, _database: &str) -> Result<Vec<TableInf
                 Ok(TableInfo {
                     name: r.get(0)?,
                     table_type: r.get(1)?,
+                    comment: String::new(),
                 })
             })
             .map_err(|e| format!("获取表列表失败: {e}"))?;

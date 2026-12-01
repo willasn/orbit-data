@@ -32,8 +32,12 @@ export interface MqttConfig {
 export interface OssConfig {
   /** https | http */
   scheme: "https" | "http";
-  /** 可选：STS 临时凭据 token */
+  /** 可选：STS / 临时凭据 token */
   sts_token: string;
+  /** S3 兼容存储区域（R2 填 auto，AWS 填如 us-east-1） */
+  region?: string;
+  /** S3 兼容存储使用 path-style（MinIO 等自建服务建议开启） */
+  path_style?: boolean;
 }
 
 export interface ClickHouseConfig {
@@ -196,6 +200,8 @@ export interface AgentStepResult {
 export interface TableInfo {
   name: string;
   type: string;
+  /** 表 / 视图备注（COMMENT），无备注时为空串 */
+  comment?: string;
 }
 
 export interface ColumnInfo {

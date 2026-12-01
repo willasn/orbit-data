@@ -284,7 +284,8 @@ pub async fn list_tables(c: &Connection, database: &str) -> Result<Vec<TableInfo
     let rows = sqlx::query(
         "SELECT CASE WHEN n.nspname = COALESCE(current_schema(), 'public') \
                      THEN cl.relname ELSE n.nspname || '.' || cl.relname END AS name, \
-                CASE cl.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'matview' ELSE 'table' END AS type \
+                CASE cl.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'matview' ELSE 'table' END AS type, \
+                obj_description(cl.oid, 'pg_class') AS comment \
          FROM pg_catalog.pg_class cl \
          JOIN pg_catalog.pg_namespace n ON n.oid = cl.relnamespace \
          WHERE cl.relkind IN ('r', 'p', 'v', 'm', 'f') \
@@ -300,6 +301,7 @@ pub async fn list_tables(c: &Connection, database: &str) -> Result<Vec<TableInfo
         .map(|r| TableInfo {
             name: cell(r, 0).as_str().unwrap_or_default().to_string(),
             table_type: cell(r, 1).as_str().unwrap_or("table").to_string(),
+            comment: cell(r, 2).as_str().unwrap_or_default().to_string(),
         })
         .collect())
 }

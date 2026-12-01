@@ -74,7 +74,7 @@ pub async fn list_tables(c: &Connection) -> Result<Vec<TableInfo>, String> {
     let value = request(c, Method::GET, "/_cat/indices?format=json&h=index&s=index&expand_wildcards=open", None).await?;
     let entries = value.as_array().ok_or("ES 索引列表格式无效")?;
     Ok(entries.iter().filter_map(|v| v["index"].as_str()).map(|name| TableInfo {
-        name: name.to_owned(), table_type: "index".into(),
+        name: name.to_owned(), table_type: "index".into(), comment: String::new(),
     }).collect())
 }
 
