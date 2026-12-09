@@ -244,6 +244,42 @@ pub async fn list_columns(
         .collect())
 }
 
+fn to_query_result(rows: &[tiberius::Row], limit: usize, start: Instant) -> QueryResult {
+    let columns: Vec<String> = rows
+        .first()
+        .map(|r| {
+            r.columns()
+                .iter()
+                .map(|col| col.name().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut out: Vec<Vec<serde_json::Value>> = Vec::new();
+    for row in rows.iter().take(limit) {
+        out.push((0..columns.len()).map(|i| cell(row, i)).collect());
+    }
+    QueryResult {
+        columns,
+        row_count: out.len(),
+        rows: out,
+        duration_ms: start.elapsed().as_millis() as u64,
+    }
+}
+
+/// SQL Server 要求 SET SHOWPLAN 语句独占一个批处理：
+/// 前端模板生成的 `SET SHOWPLAN_ALL ON;\nSELECT …` 需拆成两次提交，否则服务端报 1067。
+fn split_showplan_batch(sql: &str) -> Option<&str> {
+    let trimmed = sql.trim_start();
+    if !trimmed
+        .get(.."SET SHOWPLAN_ALL ON".len())
+        .is_some_and(|head| head.eq_ignore_ascii_case("SET SHOWPLAN_ALL ON"))
+    {
+        return None;
+    }
+    let tail = trimmed["SET SHOWPLAN_ALL ON".len()..].trim_start();
+    Some(tail.strip_prefix(';').unwrap_or(tail).trim_start())
+}
+
 pub async fn query(
     c: &Connection,
     database: &str,
@@ -252,21 +288,17 @@ pub async fn query(
 ) -> Result<QueryResult, String> {
     let mut client = connect(c, database).await?;
     let start = Instant::now();
-    let rows = fetch_all(&mut client, sql).await?;
-    let columns: Vec<String> = rows
-        .first()
-        .map(|r| r.columns().iter().map(|col| col.name().to_string()).collect())
-        .unwrap_or_default();
-    let mut out: Vec<Vec<serde_json::Value>> = Vec::new();
-    for row in rows.iter().take(limit) {
-        out.push((0..columns.len()).map(|i| cell(row, i)).collect());
+    if let Some(rest) = split_showplan_batch(sql) {
+        if rest.is_empty() {
+            return Err("SET SHOWPLAN_ALL ON 后需要提供查询语句".into());
+        }
+        exec(&mut client, "SET SHOWPLAN_ALL ON").await?;
+        let outcome = fetch_all(&mut client, rest).await;
+        let _ = exec(&mut client, "SET SHOWPLAN_ALL OFF").await;
+        return Ok(to_query_result(&outcome?, limit, start));
     }
-    Ok(QueryResult {
-        columns,
-        row_count: out.len(),
-        rows: out,
-        duration_ms: start.elapsed().as_millis() as u64,
-    })
+    let rows = fetch_all(&mut client, sql).await?;
+    Ok(to_query_result(&rows, limit, start))
 }
 
 /// 简单执行一条不取结果集的语句
@@ -277,11 +309,7 @@ async fn exec(client: &mut SqlClient, sql: &str) -> Result<u64, String> {
         .map_err(|e| format!("更新失败: {e}"))?
         .into_results()
         .await
-        .map(|sets| {
-            sets.iter()
-                .flat_map(|rows| rows.iter())
-                .count() as u64
-        })
+        .map(|sets| sets.iter().flat_map(|rows| rows.iter()).count() as u64)
         .map_err(|e| format!("更新失败: {e}"))
 }
 
@@ -297,7 +325,15 @@ pub async fn update_rows(
     exec(&mut client, "BEGIN TRANSACTION").await?;
     let mut affected = 0usize;
     for row in rows {
-        let sql = match super::update_statement("UPDATE", &target, "SET", row, super::Quote::Bracket, false) {
+        let sql = match super::update_statement(
+            "UPDATE",
+            &target,
+            "SET",
+            row,
+            super::Quote::Bracket,
+            false,
+            true,
+        ) {
             Ok(sql) => sql,
             Err(e) => {
                 let _ = exec(&mut client, "ROLLBACK TRANSACTION").await;
@@ -320,4 +356,269 @@ pub async fn update_rows(
     }
     exec(&mut client, "COMMIT TRANSACTION").await?;
     Ok(affected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{qualified_name, quote_ident, update_statement, GridCell, Quote, RowUpdate};
+    use serde_json::{json, Value};
+
+    fn conn_from_env() -> Option<Connection> {
+        let host = std::env::var("ORBIT_MSSQL_TEST_HOST").ok()?;
+        Some(Connection {
+            id: "mssql-live-test".into(),
+            name: "SQL Server 测试".into(),
+            db_type: "sqlserver".into(),
+            host,
+            port: std::env::var("ORBIT_MSSQL_TEST_PORT")
+                .ok()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(1433),
+            username: std::env::var("ORBIT_MSSQL_TEST_USERNAME").unwrap_or_default(),
+            password: std::env::var("ORBIT_MSSQL_TEST_PASSWORD").unwrap_or_default(),
+            database: std::env::var("ORBIT_MSSQL_TEST_DATABASE")
+                .unwrap_or_else(|_| "orbitdata_test".into()),
+            tls: Some(
+                std::env::var("ORBIT_MSSQL_TEST_TLS")
+                    .map(|v| v == "1")
+                    .unwrap_or(true),
+            ),
+            tls_skip_verify: std::env::var("ORBIT_MSSQL_TEST_SKIP_VERIFY")
+                .map(|v| v == "1")
+                .unwrap_or(true),
+            ..Default::default()
+        })
+    }
+
+    fn update(id: Value, column: &str, value: Value) -> RowUpdate {
+        RowUpdate {
+            keys: vec![GridCell {
+                column: "id".into(),
+                value: id,
+            }],
+            values: vec![GridCell {
+                column: column.into(),
+                value,
+            }],
+        }
+    }
+
+    #[test]
+    fn literals_and_binary_text_are_safe() {
+        assert_eq!(lit("O'Brien"), "N'O''Brien'");
+        assert_eq!(hex_text(&[0x00, 0x01, 0xff]), "0x0001ff");
+    }
+
+    #[test]
+    fn showplan_batch_is_split_before_execution() {
+        assert_eq!(
+            split_showplan_batch("SET SHOWPLAN_ALL ON;\nSELECT TOP (1) [id] FROM t"),
+            Some("SELECT TOP (1) [id] FROM t")
+        );
+        assert_eq!(split_showplan_batch("SELECT 1"), None);
+        assert_eq!(split_showplan_batch("SET SHOWPLAN_ALL ON"), Some(""));
+    }
+
+    #[test]
+    fn bracket_update_uses_sql_server_quoting() {
+        let sql = update_statement(
+            "UPDATE",
+            &qualified_name(Quote::Bracket, "", "dbo.orbitdata_test_rows"),
+            "SET",
+            &update(json!(1), "note", json!("测试")),
+            Quote::Bracket,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "UPDATE [dbo].[orbitdata_test_rows] SET [note] = N'测试' WHERE [id] = 1"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_full_feature_flow() {
+        let Some(c) = conn_from_env() else {
+            eprintln!("未设置 ORBIT_MSSQL_TEST_HOST，跳过 SQL Server 集成测试");
+            return;
+        };
+        const TABLE: &str = "orbitdata_test_rows";
+
+        // 1. 连接测试与库列表；测试库不存在时创建并保留
+        let master = Connection {
+            database: "master".into(),
+            ..c.clone()
+        };
+        assert!(test(&master).await.unwrap().contains("成功"));
+        let db = if c.database.is_empty() {
+            "orbitdata_test".to_string()
+        } else {
+            c.database.clone()
+        };
+        let qualified_db = quote_ident(Quote::Bracket, &db);
+        let _ = query(
+            &master,
+            "",
+            &format!(
+                "IF DB_ID({}) IS NULL CREATE DATABASE {qualified_db}",
+                lit(&db)
+            ),
+            1,
+        )
+        .await
+        .unwrap();
+        assert!(test(&c).await.unwrap().contains("成功"));
+        assert!(list_databases(&c)
+            .await
+            .unwrap()
+            .iter()
+            .any(|name| name == &db));
+
+        // 2. 建表 / 插入测试数据；重复运行保持幂等，数据保留在服务器
+        let target = format!("dbo.{}", quote_ident(Quote::Bracket, TABLE));
+        let _ = query(
+            &c,
+            &db,
+            &format!(
+                "IF OBJECT_ID(N'dbo.{TABLE}', N'U') IS NULL \
+                 CREATE TABLE dbo.[{TABLE}] ( \
+                   [id] INT IDENTITY(1,1) NOT NULL CONSTRAINT [PK_{TABLE}] PRIMARY KEY, \
+                   [name] NVARCHAR(100) NOT NULL, \
+                   [note] NVARCHAR(200) NULL, \
+                   [score] DECIMAL(10,2) NULL, \
+                   [payload] VARBINARY(16) NULL, \
+                   [created_at] DATETIME2(0) NOT NULL \
+                     CONSTRAINT [DF_{TABLE}_created_at] DEFAULT (SYSUTCDATETIME()) \
+                 )"
+            ),
+            1,
+        )
+        .await
+        .unwrap();
+        for (name, note, score) in [
+            ("Alpha", "首条测试数据", "12.34"),
+            ("Beta", "第二条测试数据", "56.78"),
+        ] {
+            let _ = query(
+                &c,
+                &db,
+                &format!(
+                    "IF NOT EXISTS (SELECT 1 FROM {target} WHERE [name] = N'{name}') \
+                     INSERT INTO {target} ([name], [note], [score], [payload]) \
+                     VALUES (N'{name}', N'{note}', {score}, 0x0102)"
+                ),
+                1,
+            )
+            .await
+            .unwrap();
+        }
+        let _ = query(
+            &c,
+            &db,
+            &format!(
+                "IF NOT EXISTS ( \
+                   SELECT 1 FROM sys.extended_properties \
+                   WHERE class = 1 AND major_id = OBJECT_ID(N'dbo.{TABLE}') \
+                     AND minor_id = COLUMNPROPERTY(OBJECT_ID(N'dbo.{TABLE}'), N'note', 'ColumnId') \
+                     AND name = N'MS_Description' \
+                 ) EXEC sys.sp_addextendedproperty \
+                   @name = N'MS_Description', @value = N'测试备注列', \
+                   @level0type = N'SCHEMA', @level0name = N'dbo', \
+                   @level1type = N'TABLE', @level1name = N'{TABLE}', \
+                   @level2type = N'COLUMN', @level2name = N'note'"
+            ),
+            1,
+        )
+        .await
+        .unwrap();
+
+        // 3. 对象树：库 / 表 / 字段（主键、类型、可空、注释）
+        let tables = list_tables(&c, &db).await.unwrap();
+        assert!(tables
+            .iter()
+            .any(|t| t.name == TABLE && t.table_type == "table"));
+        let columns = list_columns(&c, &db, &format!("dbo.{TABLE}"))
+            .await
+            .unwrap();
+        let column = |name: &str| columns.iter().find(|col| col.name == name).unwrap();
+        assert_eq!(column("id").key, "PRI");
+        assert!(column("id").data_type.contains("int"));
+        assert!(!column("name").nullable);
+        assert!(column("note").nullable);
+        assert_eq!(column("note").comment, "测试备注列");
+        assert!(column("score").data_type.contains("decimal"));
+        assert!(column("payload").data_type.contains("varbinary"));
+
+        // 4. SQL 执行：TOP 方言、limit 截断、数值 / 二进制 / 时间单元格解码
+        let result = query(
+            &c,
+            &db,
+            &format!(
+                "SELECT TOP (10) [id], [name], [note], [score], [payload], [created_at] \
+                 FROM {target} WHERE [name] IN (N'Alpha', N'Beta') ORDER BY [id]"
+            ),
+            100,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.row_count, 2);
+        assert_eq!(
+            result.columns,
+            ["id", "name", "note", "score", "payload", "created_at"]
+        );
+        assert_eq!(result.rows[0][1], json!("Alpha"));
+        assert_eq!(result.rows[0][3], json!("12.34"));
+        assert_eq!(result.rows[0][4], json!("0x0102"));
+        assert!(result.rows[0][5].as_str().is_some_and(|s| !s.is_empty()));
+        let alpha_id = result.rows[0][0].clone();
+        let limited = query(
+            &c,
+            &db,
+            &format!("SELECT TOP (10) [id] FROM {target} ORDER BY [id]"),
+            1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(limited.row_count, 1);
+
+        // 5. 执行计划方言：SHOWPLAN_ALL（SQL Server 无 EXPLAIN）
+        let plan = query(
+            &c,
+            &db,
+            &format!("SET SHOWPLAN_ALL ON;\nSELECT TOP (1) [id] FROM {target}"),
+            100,
+        )
+        .await
+        .unwrap();
+        assert!(plan.row_count > 0);
+        assert!(plan.columns.iter().any(|name| name == "StmtText"));
+
+        // 6. 结果集编辑：成功提交并保留修改；错误语句整体回滚
+        assert_eq!(
+            update_rows(
+                &c,
+                &db,
+                "dbo.orbitdata_test_rows",
+                &[update(alpha_id.clone(), "note", json!("测试更新"))]
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        let invalid = update(alpha_id, "not_a_column", json!("x"));
+        assert!(update_rows(&c, &db, "dbo.orbitdata_test_rows", &[invalid])
+            .await
+            .is_err());
+        let after = query(
+            &c,
+            &db,
+            &format!("SELECT TOP (1) [note] FROM {target} WHERE [name] = N'Alpha'"),
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(after.rows[0][0], json!("测试更新"));
+    }
 }

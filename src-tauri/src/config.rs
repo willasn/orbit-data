@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
@@ -152,6 +152,30 @@ pub struct SyncConfig {
     pub email: String,
 }
 
+/// 内置 MCP 服务配置
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct McpConfig {
+    /// 上次退出时是否处于运行状态：下次启动自动拉起
+    pub enabled: bool,
+    pub port: u16,
+    /// Bearer Token，空串时首次启动自动生成
+    pub token: String,
+    /// 只读模式：禁止执行写入类 SQL / Redis 命令
+    pub read_only: bool,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 8787,
+            token: String::new(),
+            read_only: false,
+        }
+    }
+}
+
 /// 应用总配置(持久化为 JSON)
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct AppConfig {
@@ -163,9 +187,17 @@ pub struct AppConfig {
     pub active_model_id: String,
     #[serde(default)]
     pub sync: SyncConfig,
+    #[serde(default)]
+    pub mcp: McpConfig,
 }
 
+/// 配置读写句柄；内部用 Arc 共享，MCP 服务线程可持有同一份配置
+#[derive(Clone)]
 pub struct ConfigStore {
+    inner: Arc<ConfigStoreInner>,
+}
+
+struct ConfigStoreInner {
     path: Mutex<PathBuf>,
     write_lock: Mutex<()>,
 }
@@ -175,13 +207,15 @@ impl ConfigStore {
         let _ = fs::create_dir_all(&dir);
         dir.push("config.json");
         Self {
-            path: Mutex::new(dir),
-            write_lock: Mutex::new(()),
+            inner: Arc::new(ConfigStoreInner {
+                path: Mutex::new(dir),
+                write_lock: Mutex::new(()),
+            }),
         }
     }
 
     pub fn read(&self) -> Result<AppConfig, String> {
-        let p = self.path.lock().unwrap();
+        let p = self.inner.path.lock().unwrap();
         match fs::read_to_string(&*p) {
             Ok(s) => serde_json::from_str(&s).map_err(|e| format!("配置解析失败: {e}")),
             Err(_) => Ok(AppConfig::default()),
@@ -190,17 +224,16 @@ impl ConfigStore {
 
     /// 内置同步仓库目录：位于应用配置目录下的 sync-repo，不向用户暴露
     pub fn sync_repo_dir(&self) -> PathBuf {
-        let p = self.path.lock().unwrap();
+        let p = self.inner.path.lock().unwrap();
         p.parent()
             .map(|dir| dir.join("sync-repo"))
             .unwrap_or_else(|| PathBuf::from("sync-repo"))
     }
 
     pub fn write(&self, cfg: &AppConfig) -> Result<(), String> {
-        let _g = self.write_lock.lock().unwrap();
-        let p = self.path.lock().unwrap();
-        let s =
-            serde_json::to_string_pretty(cfg).map_err(|e| format!("配置序列化失败: {e}"))?;
+        let _g = self.inner.write_lock.lock().unwrap();
+        let p = self.inner.path.lock().unwrap();
+        let s = serde_json::to_string_pretty(cfg).map_err(|e| format!("配置序列化失败: {e}"))?;
         fs::write(&*p, s).map_err(|e| format!("配置写入失败: {e}"))
     }
 }

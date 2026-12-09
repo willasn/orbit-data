@@ -2,6 +2,7 @@ mod ai;
 mod config;
 mod db;
 mod gitsync;
+mod mcp;
 mod update;
 
 use config::{AppConfig, ConfigStore, Connection, ModelConfig};
@@ -9,7 +10,7 @@ use tauri::ipc::Channel;
 use tauri::Manager;
 
 /// 简易唯一 ID(时间戳 + 计数,避免引入额外依赖)
-fn uuid_like() -> String {
+pub(crate) fn uuid_like() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let ts = std::time::SystemTime::now()
@@ -83,11 +84,7 @@ fn delete_model(state: tauri::State<ConfigStore>, id: String) -> Result<AppConfi
     let mut cfg = state.read()?;
     cfg.models.retain(|m| m.id != id);
     if cfg.active_model_id == id {
-        cfg.active_model_id = cfg
-            .models
-            .first()
-            .map(|m| m.id.clone())
-            .unwrap_or_default();
+        cfg.active_model_id = cfg.models.first().map(|m| m.id.clone()).unwrap_or_default();
     }
     state.write(&cfg)?;
     Ok(cfg)
@@ -161,10 +158,18 @@ async fn kafka_request(
     conn_id: String,
     request: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let conn = config.read()?.connections.into_iter().find(|c| c.id == conn_id)
+    let conn = config
+        .read()?
+        .connections
+        .into_iter()
+        .find(|c| c.id == conn_id)
         .ok_or("连接不存在")?;
-    if conn.db_type != "kafka" { return Err("该连接不支持 Kafka 操作".into()); }
-    if !sessions.snapshot().contains_key(&conn_id) { return Err("连接已断开，请重新连接".into()); }
+    if conn.db_type != "kafka" {
+        return Err("该连接不支持 Kafka 操作".into());
+    }
+    if !sessions.snapshot().contains_key(&conn_id) {
+        return Err("连接已断开，请重新连接".into());
+    }
     db::kafka::request(conn, request).await
 }
 
@@ -175,11 +180,19 @@ async fn oss_request(
     conn_id: String,
     request: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let conn = config.read()?.connections.into_iter().find(|c| c.id == conn_id)
+    let conn = config
+        .read()?
+        .connections
+        .into_iter()
+        .find(|c| c.id == conn_id)
         .ok_or("连接不存在")?;
-    if !matches!(conn.db_type.as_str(), "aliyun_oss" | "s3") { return Err("该连接不支持对象存储操作".into()); }
-    if !sessions.snapshot().contains_key(&conn_id) { return Err("连接已断开，请重新连接".into()); }
-    if conn.db_type == "s3" {
+    if !matches!(conn.db_type.as_str(), "aliyun_oss" | "s3" | "rustfs") {
+        return Err("该连接不支持对象存储操作".into());
+    }
+    if !sessions.snapshot().contains_key(&conn_id) {
+        return Err("连接已断开，请重新连接".into());
+    }
+    if matches!(conn.db_type.as_str(), "s3" | "rustfs") {
         db::s3::request(&conn, request).await
     } else {
         db::oss::request(&conn, request).await
@@ -194,11 +207,19 @@ async fn oss_transfer(
     conn_id: String,
     request: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let conn = config.read()?.connections.into_iter().find(|c| c.id == conn_id)
+    let conn = config
+        .read()?
+        .connections
+        .into_iter()
+        .find(|c| c.id == conn_id)
         .ok_or("连接不存在")?;
-    if !matches!(conn.db_type.as_str(), "aliyun_oss" | "s3") { return Err("该连接不支持对象存储操作".into()); }
-    if !sessions.snapshot().contains_key(&conn_id) { return Err("连接已断开，请重新连接".into()); }
-    if conn.db_type == "s3" {
+    if !matches!(conn.db_type.as_str(), "aliyun_oss" | "s3" | "rustfs") {
+        return Err("该连接不支持对象存储操作".into());
+    }
+    if !sessions.snapshot().contains_key(&conn_id) {
+        return Err("连接已断开，请重新连接".into());
+    }
+    if matches!(conn.db_type.as_str(), "s3" | "rustfs") {
         db::s3::transfer(&conn, request).await
     } else {
         db::oss::transfer(&conn, request).await
@@ -215,7 +236,15 @@ async fn mqtt_subscribe(
     retain_as_published: bool,
     retain_handling: u8,
 ) -> Result<(), String> {
-    mqtt.subscribe(&conn_id, &topic, qos, no_local, retain_as_published, retain_handling).await
+    mqtt.subscribe(
+        &conn_id,
+        &topic,
+        qos,
+        no_local,
+        retain_as_published,
+        retain_handling,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -238,7 +267,16 @@ async fn mqtt_publish(
     format: String,
     user_properties: Vec<(String, String)>,
 ) -> Result<(), String> {
-    mqtt.publish(&conn_id, &topic, qos, retain, &payload, &format, user_properties).await
+    mqtt.publish(
+        &conn_id,
+        &topic,
+        qos,
+        retain,
+        &payload,
+        &format,
+        user_properties,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -264,10 +302,7 @@ async fn list_databases(conn: Connection) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-async fn list_tables(
-    conn: Connection,
-    database: String,
-) -> Result<Vec<db::TableInfo>, String> {
+async fn list_tables(conn: Connection, database: String) -> Result<Vec<db::TableInfo>, String> {
     db::list_tables(&conn, &database).await
 }
 
@@ -298,6 +333,26 @@ async fn update_rows(
     rows: Vec<db::RowUpdate>,
 ) -> Result<usize, String> {
     db::update_rows(&conn, &database, &table, &rows).await
+}
+
+/// InfluxDB 3：按 Line Protocol 写入数据点（SQL 接口只读）
+#[tauri::command]
+async fn influxdb3_write(
+    conn: Connection,
+    database: String,
+    lines: String,
+    precision: Option<String>,
+) -> Result<usize, String> {
+    if conn.db_type != "influxdb3" {
+        return Err("该连接不支持 Line Protocol 写入".into());
+    }
+    db::influxdb3::write(
+        &conn,
+        &database,
+        &lines,
+        precision.as_deref().unwrap_or("ns"),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -355,7 +410,10 @@ async fn ai_agent_step(
 }
 
 #[tauri::command]
-fn save_sync_config(state: tauri::State<ConfigStore>, sync: config::SyncConfig) -> Result<AppConfig, String> {
+fn save_sync_config(
+    state: tauri::State<ConfigStore>,
+    sync: config::SyncConfig,
+) -> Result<AppConfig, String> {
     let mut cfg = state.read()?;
     cfg.sync = sync;
     state.write(&cfg)?;
@@ -399,6 +457,13 @@ pub fn run() {
             app.manage(ConfigStore::new(dir));
             app.manage(db::session::SessionStore::default());
             app.manage(db::mqtt::MqttManager::default());
+            app.manage(mcp::McpRuntime::default());
+            // 上次退出时 MCP 服务处于运行状态则自动拉起（端口被占用会自动轮换）
+            let mcp_config = app.state::<ConfigStore>().inner().clone();
+            let mcp_runtime = app.state::<mcp::McpRuntime>().inner().clone();
+            tauri::async_runtime::spawn(async move {
+                mcp::autostart(mcp_config, mcp_runtime).await;
+            });
             Ok(())
         })
         // macOS 下 Cmd+W / 关闭按钮只最小化窗口，不退出应用（Cmd+Q 仍可退出）
@@ -437,6 +502,7 @@ pub fn run() {
             list_columns,
             run_query,
             update_rows,
+            influxdb3_write,
             redis_command,
             redis_key_view,
             test_model,
@@ -446,6 +512,11 @@ pub fn run() {
             save_sync_config,
             sync_test,
             sync_now,
+            mcp::mcp_status,
+            mcp::mcp_start,
+            mcp::mcp_stop,
+            mcp::mcp_update_settings,
+            mcp::mcp_regenerate_token,
             update::update_check,
             update::update_install,
         ])

@@ -10,6 +10,9 @@
 /** 数据库大类：同一大类共用一套库级 / 表级菜单骨架 */
 export type DbKind = "sql" | "kv" | "doc" | "vector" | "search" | "ts" | "graph" | "messaging" | "storage";
 
+/** 展示分类：默认与 kind 一致，允许 MQTT 等协议单独归类而不影响菜单骨架 */
+export type DbCategory = DbKind | "iot";
+
 export interface Caps {
   /** 可执行 SQL */
   sql: boolean;
@@ -24,6 +27,8 @@ export interface Caps {
   explain: boolean;
   /** 支持写操作（增删改） */
   write: boolean;
+  /** 时序：通过 Line Protocol 写入（InfluxDB 3） */
+  lineProtocol: boolean;
   /** 结果集单元格可直接编辑并按主键提交 */
   editRows: boolean;
   truncate: boolean;
@@ -90,8 +95,15 @@ export interface DriverMeta {
   quote: "`" | '"' | "[]" | "";
   /** 当前应用已实现的创建表单与执行方言 */
   createDialect?: "mysql" | "postgres" | "redis" | "clickhouse";
-  queryLanguage?: "elasticsearch" | "milvus" | "mongodb";
+  queryLanguage?: "elasticsearch" | "milvus" | "mongodb" | "cypher" | "promql";
   caps: Caps;
+  /** 仅用于连接列表 / 新建弹窗的展示分类；缺省按 kind 归类 */
+  category?: DbCategory;
+}
+
+/** 展示分类：默认按 kind，单独归类时只影响 UI 不影响菜单 */
+export function categoryOf(driver: DriverMeta): DbCategory {
+  return driver.category ?? driver.kind;
 }
 
 const BASE: Caps = {
@@ -103,6 +115,7 @@ const BASE: Caps = {
   ddl: false,
   explain: false,
   write: false,
+  lineProtocol: false,
   editRows: false,
   truncate: false,
   partition: false,
@@ -153,10 +166,12 @@ const SQL: Caps = {
 
 const DRIVER_LIST: DriverMeta[] = [
   { type: "kafka", label: "Kafka", kind: "messaging", defaultPort: 9092, color: "#a78bfa", dbLabel: "集群", tableLabel: "Topic", quote: "", caps: { ...BASE, tables: true, write: true, partition: true, stats: true, export: true, messaging: true, browseMessages: true, produceMessages: true, topicManagement: true, consumerGroups: true, resetOffsets: true } },
-  { type: "mqtt", label: "MQTT", kind: "messaging", defaultPort: 1883, color: "#ff8c42", dbLabel: "Broker", tableLabel: "主题", quote: "", caps: { ...BASE, messaging: true, produceMessages: true } },
+  { type: "mqtt", label: "MQTT", kind: "messaging", category: "iot", defaultPort: 1883, color: "#ff8c42", dbLabel: "Broker", tableLabel: "主题", quote: "", caps: { ...BASE, messaging: true, produceMessages: true } },
   // ── storage：对象存储 ────────────────────────────────────────
   { type: "aliyun_oss", label: "阿里云 OSS", kind: "storage", defaultPort: 443, color: "#ff6a00", dbLabel: "Bucket", tableLabel: "对象", quote: "", caps: { ...BASE, databases: true, write: true, storage: true, objects: true, upload: true, download: true, presign: true } },
   { type: "s3", label: "S3 / R2", kind: "storage", defaultPort: 443, color: "#569a31", dbLabel: "Bucket", tableLabel: "对象", quote: "", caps: { ...BASE, databases: true, write: true, storage: true, objects: true, upload: true, download: true, presign: true } },
+  // RustFS：S3 兼容的自建对象存储，默认 path-style + http + 9000 端口
+  { type: "rustfs", label: "RustFS", kind: "storage", defaultPort: 9000, color: "#e11d48", dbLabel: "Bucket", tableLabel: "对象", quote: "", caps: { ...BASE, databases: true, write: true, storage: true, objects: true, upload: true, download: true, presign: true } },
   // ── sql：关系型 ──────────────────────────────────────────────
   { type: "mysql", label: "MySQL", kind: "sql", defaultPort: 3306, color: "#22c55e", dbLabel: "数据库", tableLabel: "表", quote: "`", createDialect: "mysql", caps: { ...SQL, editRows: true } },
   { type: "mariadb", label: "MariaDB", kind: "sql", defaultPort: 3306, color: "#16a34a", dbLabel: "数据库", tableLabel: "表", quote: "`", caps: SQL },
@@ -205,12 +220,15 @@ const DRIVER_LIST: DriverMeta[] = [
 
   // ── ts ──────────────────────────────────────────────────────
   { type: "influxdb", label: "InfluxDB", kind: "ts", defaultPort: 8086, color: "#14b8a6", dbLabel: "Bucket", tableLabel: "Measurement", quote: "", caps: { ...BASE, console: true, databases: true, tables: true, columns: true, write: true, stats: true, export: true, timeRange: true, retention: true } },
+  // InfluxDB 3 Core/Cloud：HTTP SQL 只读查询；展示分类为时序，菜单复用 SQL 骨架
+  { type: "influxdb3", label: "InfluxDB 3", kind: "sql", category: "ts", defaultPort: 8181, color: "#22adf6", dbLabel: "数据库", tableLabel: "Measurement", quote: '"', caps: { ...BASE, sql: true, databases: true, tables: true, columns: true, explain: true, stats: true, export: true, timeRange: true, lineProtocol: true } },
   { type: "tdengine", label: "TDengine", kind: "ts", defaultPort: 6030, color: "#0891b2", dbLabel: "数据库", tableLabel: "超级表", quote: "`", caps: { ...SQL, partition: true, timeRange: true, retention: true } },
-  { type: "prometheus", label: "Prometheus", kind: "ts", defaultPort: 9090, color: "#e6522c", dbLabel: "实例", tableLabel: "指标", quote: "", caps: { ...BASE, console: true, tables: true, columns: true, stats: true, export: true, timeRange: true } },
+  // Prometheus：无库层，指标直挂连接；控制台执行 PromQL（只读）
+  { type: "prometheus", label: "Prometheus", kind: "ts", defaultPort: 9090, color: "#e6522c", dbLabel: "实例", tableLabel: "指标", quote: "", queryLanguage: "promql", caps: { ...BASE, console: true, tables: true, columns: true, stats: true, export: true, timeRange: true } },
   { type: "questdb", label: "QuestDB", kind: "ts", defaultPort: 8812, color: "#fbbf24", dbLabel: "数据库", tableLabel: "表", quote: '"', caps: { ...SQL, databases: false, timeRange: true, index: false } },
 
   // ── graph ───────────────────────────────────────────────────
-  { type: "neo4j", label: "Neo4j", kind: "graph", defaultPort: 7687, color: "#65a30d", dbLabel: "数据库", tableLabel: "标签", quote: "", caps: { ...BASE, console: true, databases: true, tables: true, columns: true, write: true, stats: true, export: true, subgraph: true } },
+  { type: "neo4j", label: "Neo4j", kind: "graph", defaultPort: 7474, color: "#65a30d", dbLabel: "数据库", tableLabel: "标签", quote: "`", queryLanguage: "cypher", caps: { ...BASE, console: true, databases: true, tables: true, columns: true, write: true, stats: true, export: true, subgraph: true } },
   { type: "nebula", label: "NebulaGraph", kind: "graph", defaultPort: 9669, color: "#1d4ed8", dbLabel: "Space", tableLabel: "Tag / Edge", quote: "", caps: { ...BASE, console: true, databases: true, tables: true, columns: true, write: true, stats: true, export: true, subgraph: true } },
 ];
 

@@ -1,13 +1,16 @@
 pub mod clickhouse;
 pub mod elasticsearch;
+pub mod influxdb3;
 pub mod kafka;
 pub mod milvus;
 pub mod mongodb;
 pub mod mqtt;
 pub mod mssql;
 pub mod mysql;
+pub mod neo4j;
 pub mod oss;
 pub mod pg;
+pub mod prometheus;
 pub mod redis;
 pub mod s3;
 pub mod session;
@@ -79,8 +82,9 @@ pub fn quote_ident(quote: Quote, name: &str) -> String {
     }
 }
 
-/// SQL 字面量：NULL / 数字 / 字符串。`backslash` 为真时按 MySQL、ClickHouse 规则转义反斜杠。
-fn sql_literal(value: &serde_json::Value, backslash: bool) -> String {
+/// SQL 字面量：NULL / 数字 / 字符串。`backslash` 为真时按 MySQL、ClickHouse 规则转义反斜杠；
+/// `unicode` 为真时给字符串加 N 前缀（SQL Server 的 NVARCHAR 字面量，避免中文被代码页转成 `????`）。
+fn sql_literal(value: &serde_json::Value, backslash: bool, unicode: bool) -> String {
     match value {
         serde_json::Value::Null => "NULL".to_string(),
         serde_json::Value::Number(n) => n.to_string(),
@@ -91,9 +95,14 @@ fn sql_literal(value: &serde_json::Value, backslash: bool) -> String {
             } else {
                 s.replace('\'', "''")
             };
-            format!("'{escaped}'")
+            let prefix = if unicode { "N" } else { "" };
+            format!("{prefix}'{escaped}'")
         }
-        other => sql_literal(&serde_json::Value::String(other.to_string()), backslash),
+        other => sql_literal(
+            &serde_json::Value::String(other.to_string()),
+            backslash,
+            unicode,
+        ),
     }
 }
 
@@ -128,6 +137,7 @@ pub fn update_statement(
     row: &RowUpdate,
     quote: Quote,
     backslash: bool,
+    unicode: bool,
 ) -> Result<String, String> {
     if row.values.is_empty() {
         return Err("没有需要更新的列".into());
@@ -142,7 +152,7 @@ pub fn update_statement(
             format!(
                 "{} = {}",
                 quote_ident(quote, &cell.column),
-                sql_literal(&cell.value, backslash)
+                sql_literal(&cell.value, backslash, unicode)
             )
         })
         .collect::<Vec<_>>()
@@ -155,12 +165,14 @@ pub fn update_statement(
             if cell.value.is_null() {
                 format!("{ident} IS NULL")
             } else {
-                format!("{ident} = {}", sql_literal(&cell.value, backslash))
+                format!("{ident} = {}", sql_literal(&cell.value, backslash, unicode))
             }
         })
         .collect::<Vec<_>>()
         .join(" AND ");
-    Ok(format!("{prefix} {target} {assign} {sets} WHERE {conditions}"))
+    Ok(format!(
+        "{prefix} {target} {assign} {sets} WHERE {conditions}"
+    ))
 }
 
 pub async fn update_rows(
@@ -204,16 +216,32 @@ mod tests {
 
     #[test]
     fn builds_update_for_relationals() {
-        let sql = update_statement("UPDATE", "`test`.`hi`", "SET", &row(), Quote::Backtick, true)
-            .unwrap();
+        let sql = update_statement(
+            "UPDATE",
+            "`test`.`hi`",
+            "SET",
+            &row(),
+            Quote::Backtick,
+            true,
+            false,
+        )
+        .unwrap();
         assert_eq!(sql, "UPDATE `test`.`hi` SET `hi` = '422' WHERE `id` = '6'");
     }
 
     #[test]
     fn builds_alter_update_for_clickhouse() {
         // ClickHouse 的语法是 ALTER TABLE … UPDATE …，不能写 SET
-        let sql = update_statement("ALTER TABLE", "`test`.`hi`", "UPDATE", &row(), Quote::Backtick, true)
-            .unwrap();
+        let sql = update_statement(
+            "ALTER TABLE",
+            "`test`.`hi`",
+            "UPDATE",
+            &row(),
+            Quote::Backtick,
+            true,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             sql,
             "ALTER TABLE `test`.`hi` UPDATE `hi` = '422' WHERE `id` = '6'"
@@ -231,17 +259,32 @@ mod tests {
             column: "id".into(),
             value: serde_json::Value::Null,
         }];
-        let sql = update_statement("UPDATE", "t", "SET", &r, Quote::Double, false).unwrap();
+        let sql = update_statement("UPDATE", "t", "SET", &r, Quote::Double, false, false).unwrap();
         assert_eq!(sql, "UPDATE t SET \"hi\" = 'a''b\\c' WHERE \"id\" IS NULL");
     }
 
     #[test]
+    fn builds_unicode_literals_for_sql_server() {
+        let sql = update_statement(
+            "UPDATE",
+            "[dbo].[t]",
+            "SET",
+            &row(),
+            Quote::Bracket,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(sql, "UPDATE [dbo].[t] SET [hi] = N'422' WHERE [id] = N'6'");
+    }
+
+    #[test]
     fn qualifies_names_by_database_and_schema() {
+        assert_eq!(qualified_name(Quote::Backtick, "test", "hi"), "`test`.`hi`");
         assert_eq!(
-            qualified_name(Quote::Backtick, "test", "hi"),
-            "`test`.`hi`"
+            qualified_name(Quote::Bracket, "", "sales.Orders"),
+            "[sales].[Orders]"
         );
-        assert_eq!(qualified_name(Quote::Bracket, "", "sales.Orders"), "[sales].[Orders]");
     }
 }
 
@@ -254,15 +297,18 @@ pub async fn test_connection(c: &Connection) -> Result<String, String> {
             "postgres" => pg::test(c).await,
             "sqlserver" => mssql::test(c).await,
             "clickhouse" => clickhouse::test(c).await,
+            "influxdb3" => influxdb3::test(c).await,
             "redis" => redis::test(c).await,
             "elasticsearch" => elasticsearch::test(c).await,
             "milvus" => milvus::test(c).await,
             "mongodb" => mongodb::test(c).await,
+            "neo4j" => neo4j::test(c).await,
+            "prometheus" => prometheus::test(c).await,
             "sqlite" => sqlite::test(c).await,
             "kafka" => kafka::test(c).await,
             "mqtt" => mqtt::test(c).await,
             "aliyun_oss" => oss::test(c).await,
-            "s3" => s3::test(c).await,
+            "s3" | "rustfs" => s3::test(c).await,
             other => Err(format!("不支持的数据库类型: {other}")),
         }
     })
@@ -276,9 +322,13 @@ pub async fn list_databases(c: &Connection) -> Result<Vec<String>, String> {
         "postgres" => pg::list_databases(c).await,
         "sqlserver" => mssql::list_databases(c).await,
         "clickhouse" => clickhouse::list_databases(c).await,
+        "influxdb3" => influxdb3::list_databases(c).await,
         "milvus" => milvus::list_databases(c).await,
         "mongodb" => mongodb::list_databases(c).await,
+        "neo4j" => neo4j::list_databases(c).await,
         "redis" => Ok(vec!["db0".to_string()]),
+        // Prometheus 没有库层级，指标直挂连接（caps.databases = false）
+        "prometheus" => prometheus::list_databases(c).await,
         // SQLite 为单文件库，无库级节点（caps.databases = false）
         "sqlite" => Ok(vec![]),
         "elasticsearch" | "kafka" | "mqtt" => Ok(vec![]),
@@ -287,7 +337,7 @@ pub async fn list_databases(c: &Connection) -> Result<Vec<String>, String> {
             buckets.sort();
             Ok(buckets)
         }
-        "s3" => {
+        "s3" | "rustfs" => {
             let mut buckets = s3::list_bucket_names(c).await?;
             buckets.sort();
             Ok(buckets)
@@ -302,15 +352,18 @@ pub async fn list_tables(c: &Connection, database: &str) -> Result<Vec<TableInfo
         "postgres" => pg::list_tables(c, database).await,
         "sqlserver" => mssql::list_tables(c, database).await,
         "clickhouse" => clickhouse::list_tables(c, database).await,
+        "influxdb3" => influxdb3::list_tables(c, database).await,
         "milvus" => milvus::list_tables(c, database).await,
         "mongodb" => mongodb::list_tables(c, database).await,
+        "neo4j" => neo4j::list_tables(c, database).await,
+        "prometheus" => prometheus::list_tables(c, database).await,
         "redis" => redis::list_tables(c).await,
         "sqlite" => sqlite::list_tables(c, database).await,
         "elasticsearch" => elasticsearch::list_tables(c).await,
         "kafka" => kafka::tables(c).await,
         "mqtt" => Ok(vec![]),
         "aliyun_oss" => Ok(vec![]),
-        "s3" => Ok(vec![]),
+        "s3" | "rustfs" => Ok(vec![]),
         other => Err(format!("不支持的数据库类型: {other}")),
     }
 }
@@ -325,8 +378,11 @@ pub async fn list_columns(
         "postgres" => pg::list_columns(c, database, table).await,
         "sqlserver" => mssql::list_columns(c, database, table).await,
         "clickhouse" => clickhouse::list_columns(c, database, table).await,
+        "influxdb3" => influxdb3::list_columns(c, database, table).await,
         "milvus" => milvus::list_columns(c, database, table).await,
         "mongodb" => mongodb::list_columns(c, database, table).await,
+        "neo4j" => neo4j::list_columns(c, database, table).await,
+        "prometheus" => prometheus::list_columns(c, database, table).await,
         "elasticsearch" => elasticsearch::list_columns(c, table).await,
         "sqlite" => sqlite::list_columns(c, database, table).await,
         _ => Err("该数据库类型不支持列信息".into()),
@@ -344,14 +400,17 @@ pub async fn run_query(
         "postgres" => pg::query(c, database, sql, limit).await,
         "sqlserver" => mssql::query(c, database, sql, limit).await,
         "clickhouse" => clickhouse::query(c, database, sql, limit).await,
+        "influxdb3" => influxdb3::query(c, database, sql, limit).await,
         "elasticsearch" => elasticsearch::query(c, database, sql, limit).await,
         "milvus" => milvus::query(c, database, sql, limit).await,
         "mongodb" => mongodb::query(c, database, sql, limit).await,
+        "neo4j" => neo4j::query(c, database, sql, limit).await,
+        "prometheus" => prometheus::query(c, database, sql, limit).await,
         "sqlite" => sqlite::query(c, database, sql, limit).await,
         "redis" => Err("Redis 请在对话或命令面板中使用 Redis 命令".into()),
         "kafka" => Err("Kafka 请使用消息工作区，不支持 SQL 执行".into()),
         "mqtt" => Err("MQTT 请使用消息工作区，不支持 SQL 执行".into()),
-        "aliyun_oss" | "s3" => Err("对象存储请使用 OSS 工作区，不支持 SQL 执行".into()),
+        "aliyun_oss" | "s3" | "rustfs" => Err("对象存储请使用 OSS 工作区，不支持 SQL 执行".into()),
         other => Err(format!("不支持的数据库类型: {other}")),
     }
 }

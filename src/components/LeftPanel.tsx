@@ -16,32 +16,33 @@ import {
   X,
 } from "lucide-react";
 import { useStore } from "../store";
-import { driverOf } from "../db/drivers";
-import type { DbKind } from "../db/drivers";
+import { categoryOf, driverOf } from "../db/drivers";
+import type { DbCategory } from "../db/drivers";
 import { buildMenu, previewTableRows, type MenuCtx } from "../db/menuItems";
 import ContextMenu from "./ContextMenu";
 
 /** 每一层一次渲染的条目数(长列表按需渲染,滚动到底自动追加下一批) */
 const PAGE_SIZE = 100;
 
-/** 类型筛选条：只列出当前连接里实际出现的 kind */
-const KIND_FILTERS: { kind: DbKind; label: string }[] = [
-  { kind: "sql", label: "关系型" },
-  { kind: "kv", label: "键值" },
-  { kind: "doc", label: "文档" },
-  { kind: "search", label: "检索" },
-  { kind: "vector", label: "向量" },
-  { kind: "ts", label: "时序" },
-  { kind: "graph", label: "图" },
-  { kind: "storage", label: "存储" },
-  { kind: "messaging", label: "消息" },
+/** 类型筛选条：只列出当前连接里实际出现的展示分类 */
+const CATEGORY_FILTERS: { category: DbCategory; label: string }[] = [
+  { category: "sql", label: "关系型" },
+  { category: "kv", label: "键值" },
+  { category: "doc", label: "文档" },
+  { category: "search", label: "检索" },
+  { category: "vector", label: "向量" },
+  { category: "ts", label: "时序" },
+  { category: "graph", label: "图" },
+  { category: "storage", label: "存储" },
+  { category: "messaging", label: "消息" },
+  { category: "iot", label: "IoT 消息" },
 ];
 
 export default function LeftPanel() {
   const {
     config,
-    view,
-    setView,
+    settingsOpen,
+    openSettings,
     showLeft,
     togglePanel,
     leftWidth,
@@ -68,15 +69,17 @@ export default function LeftPanel() {
     return ka < kb ? -1 : ka > kb ? 1 : 0;
   });
 
-  // 搜索 + 类型筛选:只在展示层过滤,分组结构与右键菜单保持原样
+  // 搜索 + 展示分类筛选:只在展示层过滤,分组结构与右键菜单保持原样
   const [connQuery, setConnQuery] = useState("");
-  const [kindFilter, setKindFilter] = useState<"all" | DbKind>("all");
+  const [categoryFilter, setCategoryFilter] = useState<"all" | DbCategory>("all");
   const query = connQuery.trim().toLowerCase();
-  const filtering = query.length > 0 || kindFilter !== "all";
-  const kinds = new Set((config?.connections ?? []).map((c) => driverOf(c.db_type).kind));
+  const filtering = query.length > 0 || categoryFilter !== "all";
+  const categories = new Set(
+    (config?.connections ?? []).map((c) => categoryOf(driverOf(c.db_type))),
+  );
   const visible = ordered.filter((c) => {
     const driver = driverOf(c.db_type);
-    if (kindFilter !== "all" && driver.kind !== kindFilter) return false;
+    if (categoryFilter !== "all" && categoryOf(driver) !== categoryFilter) return false;
     if (!query) return true;
     return `${c.name} ${c.host} ${c.group} ${driver.label}`.toLowerCase().includes(query);
   });
@@ -107,9 +110,9 @@ export default function LeftPanel() {
         <PanelLeft size={15} />
       </button>
       <button
-        className={`footer-btn${view === "settings" ? " active" : ""}`}
+        className={`footer-btn${settingsOpen ? " active" : ""}`}
         title="设置"
-        onClick={() => setView("settings")}
+        onClick={() => openSettings()}
       >
         <Settings size={15} />
       </button>
@@ -147,19 +150,19 @@ export default function LeftPanel() {
               </button>
             )}
           </div>
-          {kinds.size > 1 && (
+          {categories.size > 1 && (
             <div className="conn-kinds">
               <button
-                className={`conn-kind${kindFilter === "all" ? " active" : ""}`}
-                onClick={() => setKindFilter("all")}
+                className={`conn-kind${categoryFilter === "all" ? " active" : ""}`}
+                onClick={() => setCategoryFilter("all")}
               >
                 全部
               </button>
-              {KIND_FILTERS.filter((k) => kinds.has(k.kind)).map((k) => (
+              {CATEGORY_FILTERS.filter((k) => categories.has(k.category)).map((k) => (
                 <button
-                  key={k.kind}
-                  className={`conn-kind${kindFilter === k.kind ? " active" : ""}`}
-                  onClick={() => setKindFilter(kindFilter === k.kind ? "all" : k.kind)}
+                  key={k.category}
+                  className={`conn-kind${categoryFilter === k.category ? " active" : ""}`}
+                  onClick={() => setCategoryFilter(categoryFilter === k.category ? "all" : k.category)}
                 >
                   {k.label}
                 </button>
@@ -227,7 +230,7 @@ export default function LeftPanel() {
                       {c.db_type === "mqtt"
                         ? `${c.host}:${c.port}`
                         : driver.caps.storage
-                          ? `${c.oss?.scheme ?? "https"}://${c.host}`
+                          ? `${c.oss?.scheme ?? "https"}://${c.host}${c.port && c.port !== 80 && c.port !== 443 ? `:${c.port}` : ""}`
                           : driver.caps.messaging
                             ? (c.kafka?.bootstrap_servers ?? []).join(", ")
                             : `${c.host}:${c.port}`}
@@ -369,7 +372,7 @@ export default function LeftPanel() {
                                                 await useStore.getState().runSql(`POST /v2/vectordb/entities/query\n${JSON.stringify({ collectionName: t.name, filter: "", outputFields: ["*"], limit: 100 }, null, 2)}`);
                                               })();
                                             }
-                                          : driver.caps.sql
+                                          : driver.caps.sql || driver.queryLanguage === "promql" || (driver.kind === "graph" && driver.caps.console)
                                             ? () => void previewTableRows({
                                                 kind: "table", conn: c, driver, database: db,
                                                 table: t.name, tableType: t.type,

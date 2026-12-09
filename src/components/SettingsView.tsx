@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
-import { ArrowLeft, Plus, Trash2, Star, RefreshCw, Save, Zap, GitBranch, Bot, Check, Info, Mail } from "lucide-react";
+import { Plus, Trash2, Star, RefreshCw, Save, Zap, GitBranch, Bot, Check, Info, Mail, Server, Copy, KeyRound, Eye, EyeOff, Power, X, type LucideIcon } from "lucide-react";
 import { api } from "../api";
-import { useStore } from "../store";
+import { useStore, type SettingsSection } from "../store";
 import { AUTO_CHECK_UPDATE_KEY } from "./AutoUpdateBanner";
-import type { ModelConfig, SyncConfig, UpdateInfo } from "../types";
+import type { McpStatus, ModelConfig, SyncConfig, UpdateInfo } from "../types";
 
 /** 下载进度事件名，与 Rust 侧 update.rs 的 UPDATE_PROGRESS_EVENT 保持一致。 */
 const PROGRESS_EVENT = "update:progress";
@@ -35,8 +35,16 @@ const blankSync = (): SyncConfig => ({
   email: "",
 });
 
+const SETTINGS_SECTIONS: { key: SettingsSection; label: string; icon: LucideIcon }[] = [
+  { key: "about", label: "关于与更新", icon: Info },
+  { key: "models", label: "AI 模型", icon: Bot },
+  { key: "mcp", label: "MCP 服务", icon: Server },
+  { key: "sync", label: "Git 同步", icon: GitBranch },
+];
+
 export default function SettingsView() {
-  const { config, setView, showToast, init, askConfirm } = useStore();
+  const { config, settingsSection, openSettings, closeSettings, showToast, init, askConfirm } =
+    useStore();
   const [editing, setEditing] = useState<ModelConfig | null>(null);
   const [syncForm, setSyncForm] = useState<SyncConfig>(() => config?.sync ?? blankSync());
   const [testedKey, setTestedKey] = useState("");
@@ -51,9 +59,21 @@ export default function SettingsView() {
   const [autoCheck, setAutoCheck] = useState(
     () => localStorage.getItem(AUTO_CHECK_UPDATE_KEY) !== "off"
   );
+  const [mcp, setMcp] = useState<McpStatus | null>(null);
+  const [mcpPort, setMcpPort] = useState("");
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [showToken, setShowToken] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void getVersion().then(setVersion).catch(() => {});
+    void api
+      .mcpStatus()
+      .then((status) => {
+        setMcp(status);
+        setMcpPort(String(status.port));
+      })
+      .catch(() => {});
   }, []);
 
   const models = config?.models ?? [];
@@ -61,6 +81,35 @@ export default function SettingsView() {
   const savedKey = JSON.stringify(config?.sync ?? blankSync());
   const formValid = [syncForm.remote_url, syncForm.username, syncForm.password, syncForm.email]
     .every((value) => !!value.trim());
+
+  // 关闭弹窗：先关内层模型编辑弹窗，再检查未保存的 Git 同步配置；点击遮罩、Esc、关闭按钮走同一路径
+  const requestClose = useCallback(async () => {
+    if (editing) {
+      setEditing(null);
+      return;
+    }
+    if (formKey !== savedKey) {
+      const ok = await askConfirm({
+        title: "放弃未保存的修改",
+        message: "Git 同步配置已修改但尚未保存，关闭设置会丢弃这些填写内容。",
+        confirmText: "放弃并关闭",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    closeSettings();
+  }, [editing, formKey, savedKey, askConfirm, closeSettings]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // 确认框自己处理 Esc，避免连开两个确认
+      if (useStore.getState().ask) return;
+      void requestClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [requestClose]);
 
   const updateSync = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true);
@@ -205,22 +254,169 @@ export default function SettingsView() {
     localStorage.setItem(AUTO_CHECK_UPDATE_KEY, checked ? "on" : "off");
   };
 
-  return (
-    <div className="settings-view">
-      <div className="settings-header">
-        <div className="settings-header-inner">
-          <button className="btn" onClick={() => setView("chat")}>
-            <ArrowLeft size={14} /> 返回
-          </button>
-          <h2>设置</h2>
-        </div>
-      </div>
+  const mcpConfigJson = () => {
+    const url = mcp?.url ?? `http://127.0.0.1:${config?.mcp.port ?? 8787}/mcp`;
+    const token = mcp?.token ?? config?.mcp.token ?? "";
+    return JSON.stringify(
+      {
+        mcpServers: {
+          "orbit-data": {
+            type: "http",
+            url,
+            headers: { Authorization: `Bearer ${token}` },
+          },
+        },
+      },
+      null,
+      2
+    );
+  };
 
-      <div className="settings-body">
-        <div className="settings-intro">
-          <h1>偏好设置</h1>
-          <p>管理 AI 模型与多设备配置同步</p>
+  const copyText = async (text: string) => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand("copy");
+      area.remove();
+    }
+    showToast("已复制到剪贴板");
+  };
+
+  const syncMcp = async (status: McpStatus) => {
+    setMcp(status);
+    setMcpPort(String(status.port));
+    await init();
+  };
+
+  const toggleMcp = async () => {
+    const running = mcp?.running ?? false;
+    setMcpBusy(true);
+    try {
+      const status = running ? await api.mcpStop() : await api.mcpStart();
+      await syncMcp(status);
+      if (running) {
+        showToast("MCP 服务已停止");
+      } else if (status.rotated_from) {
+        showToast(`端口 ${status.rotated_from} 被占用，已自动切换到 ${status.port}`);
+      } else {
+        showToast(`MCP 服务已启动：${status.url}`);
+      }
+    } catch (e) {
+      showToast(`${e}`);
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const applyMcpPort = async () => {
+    const port = Number(mcpPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      showToast("端口必须是 1-65535 之间的整数");
+      return;
+    }
+    setMcpBusy(true);
+    try {
+      const status = await api.mcpUpdateSettings(port);
+      await syncMcp(status);
+      showToast(
+        status.rotated_from
+          ? `端口 ${status.rotated_from} 被占用，已自动切换到 ${status.port}`
+          : `MCP 端口已更新为 ${status.port}`
+      );
+    } catch (e) {
+      showToast(`${e}`);
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const updateMcpReadOnly = async (checked: boolean) => {
+    setMcpBusy(true);
+    try {
+      await syncMcp(await api.mcpUpdateSettings(undefined, checked));
+      showToast(checked ? "已开启 MCP 只读模式" : "已关闭 MCP 只读模式");
+    } catch (e) {
+      showToast(`${e}`);
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const regenerateMcpToken = async () => {
+    const ok = await askConfirm({
+      title: "更换访问 Token",
+      message: "更换后旧的 MCP 配置会立即失效，需要重新复制配置到客户端。确定继续?",
+      confirmText: "更换",
+      danger: true,
+    });
+    if (!ok) return;
+    setMcpBusy(true);
+    try {
+      await syncMcp(await api.mcpRegenerateToken());
+      showToast("Token 已更换，请重新复制 MCP 配置");
+    } catch (e) {
+      showToast(`${e}`);
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const selectSection = (key: SettingsSection) => {
+    openSettings(key);
+    bodyRef.current?.scrollTo({ top: 0 });
+  };
+
+  return (
+    <div className="modal-mask" onClick={() => void requestClose()}>
+      <div
+        className="modal settings-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="设置"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="settings-header">
+          <div className="settings-header-inner">
+            <h2>设置</h2>
+            <button
+              className="icon-btn settings-close"
+              title="关闭设置（Esc）"
+              aria-label="关闭设置"
+              onClick={() => void requestClose()}
+            >
+              <X size={16} />
+            </button>
+          </div>
         </div>
+
+        <div className="settings-body" ref={bodyRef}>
+          <div className="settings-layout">
+            <nav className="settings-nav" aria-label="设置栏目">
+              {SETTINGS_SECTIONS.map(({ key, label, icon: Icon }) => (
+                <button
+                  key={key}
+                  className={`settings-nav-item${settingsSection === key ? " active" : ""}`}
+                  aria-current={settingsSection === key ? "page" : undefined}
+                  onClick={() => selectSection(key)}
+                >
+                  <Icon size={15} />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </nav>
+            <div className="settings-content">
+            <div className="settings-intro">
+              <h1>偏好设置</h1>
+              <p>管理应用更新、AI 模型、MCP 服务与多设备配置同步</p>
+            </div>
+        {settingsSection === "about" && (
         <section className="settings-card about-card">
           <div className="card-title">
             <span className="card-title-label"><span className="settings-icon"><Info size={18} /></span>关于与更新</span>
@@ -271,6 +467,8 @@ export default function SettingsView() {
             </a>
           </div>
         </section>
+        )}
+        {settingsSection === "models" && (
         <section className="settings-card">
           <div className="card-title">
             <span className="card-title-label"><span className="settings-icon"><Bot size={18} /></span>AI 模型</span>
@@ -334,7 +532,96 @@ export default function SettingsView() {
             )}
           </div>
         </section>
-
+        )}
+        {settingsSection === "mcp" && (
+        <section className="settings-card">
+          <div className="card-title">
+            <span className="card-title-label"><span className="settings-icon"><Server size={18} /></span>MCP 服务</span>
+            <span className={`mcp-state${mcp?.running ? " on" : ""}`}>
+              <span className="mcp-dot" />
+              {mcp?.running ? "运行中" : "已停止"}
+            </span>
+          </div>
+          <p className="card-desc">
+            将 OrbitData 的连接与查询能力以 MCP（Streamable HTTP）提供给 Claude Code、Cursor 等客户端。
+            仅监听 127.0.0.1，访问需携带 Bearer Token；端口被占用时会自动向后轮换。
+          </p>
+          <div className="form-grid settings-sync-form">
+            <label>服务地址</label>
+            <div className="mcp-inline">
+              <code className="mcp-url">{mcp?.url ?? `http://127.0.0.1:${config?.mcp.port ?? 8787}/mcp`}</code>
+              <button className="btn" disabled={mcpBusy} onClick={() => void toggleMcp()}>
+                <Power size={13} /> {mcp?.running ? "停止" : "启动"}
+              </button>
+            </div>
+            <label>监听端口</label>
+            <div className="mcp-inline">
+              <input
+                className="mcp-port-input"
+                type="number"
+                min={1}
+                max={65535}
+                value={mcpPort}
+                onChange={(e) => setMcpPort(e.target.value)}
+              />
+              <button
+                className="btn"
+                disabled={mcpBusy || String(mcp?.port ?? "") === mcpPort}
+                onClick={() => void applyMcpPort()}
+              >
+                <Save size={13} /> 应用
+              </button>
+              <span className="mcp-hint">被占用时自动轮换</span>
+            </div>
+            <label>访问 Token</label>
+            <div className="mcp-inline">
+              <input
+                readOnly
+                type={showToken ? "text" : "password"}
+                value={mcp?.token ?? config?.mcp.token ?? ""}
+                spellCheck={false}
+              />
+              <button
+                className="icon-btn"
+                title={showToken ? "隐藏 Token" : "显示 Token"}
+                onClick={() => setShowToken(!showToken)}
+              >
+                {showToken ? <EyeOff size={14} /> : <Eye size={14} />}
+              </button>
+              <button
+                className="icon-btn"
+                title="复制 Token"
+                onClick={() => void copyText(mcp?.token ?? config?.mcp.token ?? "")}
+              >
+                <Copy size={14} />
+              </button>
+              <button className="btn" disabled={mcpBusy} onClick={() => void regenerateMcpToken()}>
+                <KeyRound size={13} /> 更换
+              </button>
+            </div>
+            <label>只读模式</label>
+            <label className="mcp-check">
+              <input
+                type="checkbox"
+                checked={mcp?.read_only ?? config?.mcp.read_only ?? false}
+                disabled={mcpBusy}
+                onChange={(e) => void updateMcpReadOnly(e.target.checked)}
+              />
+              禁止通过 MCP 执行写入类 SQL / Redis 命令
+            </label>
+          </div>
+          <div className="sync-actions">
+            <button className="btn primary" onClick={() => void copyText(mcpConfigJson())}>
+              <Copy size={13} /> 一键复制 MCP 配置
+            </button>
+          </div>
+          <details className="mcp-config-preview">
+            <summary>查看客户端配置 JSON</summary>
+            <pre className="sync-status">{mcpConfigJson()}</pre>
+          </details>
+        </section>
+        )}
+        {settingsSection === "sync" && (
         <section className="settings-card">
           <div className="card-title">
             <span className="card-title-label"><span className="settings-icon"><GitBranch size={18} /></span>Git 同步</span>
@@ -396,6 +683,10 @@ export default function SettingsView() {
           </div>
           {status && <pre className="sync-status">{status}</pre>}
         </section>
+        )}
+            </div>
+          </div>
+        </div>
       </div>
 
       {editing && (

@@ -1,0 +1,41 @@
+# 本地 S3 兼容对象存储（MinIO），用于测试 OrbitData 的「S3 / R2」连接
+# 启动：docker compose -f docker-compose.minio.yml up -d
+# 控制台：http://127.0.0.1:9001  账号/密码见下方环境变量
+services:
+  minio:
+    image: minio/minio:latest
+    container_name: orbit-minio
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # Web 控制台
+    environment:
+      MINIO_ROOT_USER: orbitadmin
+      MINIO_ROOT_PASSWORD: orbitadmin123
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # 首次启动自动创建测试 Bucket（orbit-test）
+  minio-init:
+    image: minio/mc:latest
+    container_name: orbit-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 orbitadmin orbitadmin123 &&
+      mc mb -p local/orbit-test &&
+      mc cp /etc/hostname local/orbit-test/hello.txt &&
+      echo 'MinIO 初始化完成: bucket=orbit-test'
+      "
+    restart: "no"
+
+volumes:
+  minio-data:

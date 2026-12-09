@@ -243,6 +243,9 @@ async fn check(resp: reqwest::Response) -> Result<reqwest::Response, String> {
         "AccessDenied" => "，请检查该 Access Key 是否具备 Bucket / 对象权限",
         "NoSuchBucket" => "，请检查 Bucket 名称、Endpoint 与 Region 配置",
         "NoSuchKey" => "，对象不存在或已被删除",
+        "BucketAlreadyOwnedByYou" | "BucketAlreadyExists" => "，Bucket 名称已被占用，请更换名称",
+        "BucketNotEmpty" => "，Bucket 非空，请先删除全部对象",
+        "InvalidBucketName" => "，Bucket 名称不合法（3–63 位小写字母 / 数字 / 点 / 短横线）",
         _ => "",
     };
     if code.is_empty() && msg.is_empty() {
@@ -327,6 +330,38 @@ async fn list_buckets(ep: &Endpoint, http: &reqwest::Client) -> Result<Vec<Bucke
         })
         .filter(|b| !b.name.is_empty())
         .collect())
+}
+
+/// 创建 Bucket。除 us-east-1 外的区域需要带 LocationConstraint 请求体。
+async fn create_bucket(ep: &Endpoint, http: &reqwest::Client, bucket: &str) -> Result<(), String> {
+    if bucket.trim().is_empty() {
+        return Err("Bucket 名称不能为空".into());
+    }
+    let body = if ep.region == "us-east-1" {
+        String::new()
+    } else {
+        format!(
+            "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><LocationConstraint>{}</LocationConstraint></CreateBucketConfiguration>",
+            ep.region
+        )
+    };
+    let payload_hash = sha256_hex(body.as_bytes());
+    let mut req = signed(ep, http, reqwest::Method::PUT, bucket, "", &[], &payload_hash)
+        .header("Content-Length", body.len().to_string());
+    if !body.is_empty() {
+        req = req.header("Content-Type", "application/xml").body(body);
+    }
+    check(req.send().await.map_err(|e| format!("创建 Bucket 请求失败: {e}"))?).await?;
+    Ok(())
+}
+
+async fn delete_bucket(ep: &Endpoint, http: &reqwest::Client, bucket: &str) -> Result<(), String> {
+    if bucket.trim().is_empty() {
+        return Err("Bucket 名称不能为空".into());
+    }
+    let req = signed(ep, http, reqwest::Method::DELETE, bucket, "", &[], EMPTY_SHA256);
+    check(req.send().await.map_err(|e| format!("删除 Bucket 请求失败: {e}"))?).await?;
+    Ok(())
 }
 
 /// 单页原始列表结果（含续页游标）
@@ -753,6 +788,16 @@ pub async fn request(c: &Connection, req: Value) -> Result<Value, String> {
             let buckets = list_buckets(&ep, &http).await?;
             Ok(serde_json::to_value(buckets).map_err(|e| e.to_string())?)
         }
+        "create_bucket" => {
+            create_bucket(&ep, &http, &str_field(&req, "bucket")).await?;
+            cache_clear();
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "delete_bucket" => {
+            delete_bucket(&ep, &http, &str_field(&req, "bucket")).await?;
+            cache_clear();
+            Ok(serde_json::json!({ "ok": true }))
+        }
         "list_objects" => {
             let result = list_page(
                 c,
@@ -804,5 +849,362 @@ pub async fn transfer(c: &Connection, req: Value) -> Result<Value, String> {
         }
         "download_file" => download_file(&ep, &http, &bucket, &key, &path).await,
         other => Err(format!("不支持的 S3 传输操作: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Connection, OssConfig};
+    use serde_json::json;
+
+    fn conn(db_type: &str, scheme: &str, path_style: bool) -> Connection {
+        Connection {
+            id: "test".into(),
+            name: "test".into(),
+            db_type: db_type.into(),
+            host: "127.0.0.1".into(),
+            port: 9000,
+            username: "admin".into(),
+            password: "secret".into(),
+            database: "orbit-test".into(),
+            oss: Some(OssConfig {
+                scheme: scheme.into(),
+                sts_token: String::new(),
+                region: "us-east-1".into(),
+                path_style,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn encodes_object_keys_per_segment() {
+        assert_eq!(encode_key("a b/c+d.txt"), "a%20b/c%2Bd.txt");
+        assert_eq!(encode_key("/leading//slash"), "/leading//slash");
+        assert_eq!(
+            encode_key("中文/文件.txt"),
+            "%E4%B8%AD%E6%96%87/%E6%96%87%E4%BB%B6.txt"
+        );
+    }
+
+    #[test]
+    fn canonical_query_sorts_and_skips_empty_values() {
+        let params = vec![
+            ("prefix".to_string(), "b/".to_string()),
+            ("list-type".to_string(), "2".to_string()),
+            ("continuation-token".to_string(), String::new()),
+            ("max-keys".to_string(), "1000".to_string()),
+        ];
+        assert_eq!(
+            canonical_query(&params),
+            "list-type=2&max-keys=1000&prefix=b%2F"
+        );
+    }
+
+    #[test]
+    fn rustfs_endpoint_uses_path_style_and_http() {
+        let ep = Endpoint::of(&conn("rustfs", "http", true)).unwrap();
+        assert_eq!(ep.scheme, "http");
+        assert_eq!(ep.region, "us-east-1");
+        assert_eq!(ep.host, "127.0.0.1:9000");
+        assert_eq!(ep.uri("bucket", "dir/file.txt"), "/bucket/dir/file.txt");
+        assert_eq!(ep.host_for("bucket"), "127.0.0.1:9000");
+        assert_eq!(
+            ep.url("bucket", "dir/file.txt", &[]),
+            "http://127.0.0.1:9000/bucket/dir/file.txt"
+        );
+    }
+
+    #[test]
+    fn s3_virtual_host_style_still_supported() {
+        let ep = Endpoint::of(&conn("s3", "https", false)).unwrap();
+        assert_eq!(ep.uri("bucket", "dir/file.txt"), "/dir/file.txt");
+        assert_eq!(ep.host_for("bucket"), "bucket.127.0.0.1:9000");
+    }
+
+    /// 真实 RustFS 端到端测试：需显式设置环境变量后手动运行，测试 Bucket 与对象会保留。
+    ///
+    /// RUSTFS_ENDPOINT=http://180.184.172.234:9010 \
+    /// RUSTFS_ACCESS_KEY=... RUSTFS_SECRET_KEY=... \
+    /// cargo test --lib rustfs_live_roundtrip -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires a live RustFS endpoint"]
+    async fn rustfs_live_roundtrip() {
+        let raw = std::env::var("RUSTFS_ENDPOINT").expect("缺少 RUSTFS_ENDPOINT");
+        let ak = std::env::var("RUSTFS_ACCESS_KEY").expect("缺少 RUSTFS_ACCESS_KEY");
+        let sk = std::env::var("RUSTFS_SECRET_KEY").expect("缺少 RUSTFS_SECRET_KEY");
+        let bucket = std::env::var("RUSTFS_BUCKET").unwrap_or_else(|_| "orbit-rustfs-test".into());
+        let region = std::env::var("RUSTFS_REGION").unwrap_or_else(|_| "us-east-1".into());
+
+        let (scheme, rest) = if let Some(v) = raw.strip_prefix("http://") {
+            ("http", v)
+        } else if let Some(v) = raw.strip_prefix("https://") {
+            ("https", v)
+        } else {
+            ("http", raw.as_str())
+        };
+        let rest = rest.trim_end_matches('/');
+        let (host, port) = match rest.rsplit_once(':') {
+            Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), p.parse().unwrap()),
+            _ => (rest.to_string(), if scheme == "https" { 443 } else { 9000 }),
+        };
+
+        let conn = Connection {
+            id: "rustfs-live".into(),
+            name: "RustFS Live".into(),
+            db_type: "rustfs".into(),
+            host,
+            port,
+            username: ak,
+            password: sk,
+            database: bucket.clone(),
+            oss: Some(OssConfig {
+                scheme: scheme.into(),
+                sts_token: String::new(),
+                region,
+                path_style: true,
+            }),
+            ..Default::default()
+        };
+
+        // 1. ListBuckets：不存在则创建，已存在则复用（保证可重复运行）
+        let buckets = request(&conn, json!({ "action": "list_buckets" }))
+            .await
+            .unwrap();
+        let exists = buckets
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .any(|b| b.get("name").and_then(|v| v.as_str()) == Some(bucket.as_str()))
+            })
+            .unwrap_or(false);
+        if !exists {
+            request(
+                &conn,
+                json!({ "action": "create_bucket", "bucket": bucket }),
+            )
+            .await
+            .expect("创建 Bucket 失败");
+            println!("已创建测试 Bucket: {bucket}");
+        } else {
+            println!("复用测试 Bucket: {bucket}");
+        }
+
+        // 2. 连接测试（HEAD Bucket）
+        let detail = test(&conn).await.expect("连接测试失败");
+        println!("连接测试: {detail}");
+        let detail = crate::db::test_connection(&conn)
+            .await
+            .expect("db::test_connection 分发失败");
+        println!("分发测试: {detail}");
+        let databases = crate::db::list_databases(&conn)
+            .await
+            .expect("db::list_databases 分发失败");
+        assert!(
+            databases.iter().any(|d| d == &bucket),
+            "Bucket 未出现在连接树中"
+        );
+
+        // 3. 上传测试对象
+        let key = "orbit-data/rustfs-smoke.txt";
+        let content = "OrbitData RustFS live smoke test\n中文内容校验\n";
+        let stamp = std::process::id();
+        let local = std::env::temp_dir().join(format!("orbit-rustfs-upload-{stamp}.txt"));
+        std::fs::write(&local, content).unwrap();
+        let uploaded = transfer(
+            &conn,
+            json!({
+                "action": "upload_file",
+                "bucket": bucket,
+                "key": key,
+                "local_path": local.to_string_lossy(),
+            }),
+        )
+        .await
+        .expect("上传失败");
+        println!("上传完成: {uploaded}");
+        let _ = std::fs::remove_file(&local);
+
+        // 4. HeadObject
+        let head = request(
+            &conn,
+            json!({ "action": "head_object", "bucket": bucket, "key": key }),
+        )
+        .await
+        .expect("HeadObject 失败");
+        assert_eq!(
+            head.get("size").and_then(|v| v.as_u64()),
+            Some(content.len() as u64)
+        );
+
+        // 5. ListObjects（前缀过滤）
+        let list = request(
+            &conn,
+            json!({
+                "action": "list_objects",
+                "bucket": bucket,
+                "prefix": "orbit-data/",
+                "page": 1,
+                "page_size": 100,
+                "sort": "name-asc",
+                "refresh": true,
+            }),
+        )
+        .await
+        .expect("ListObjects 失败");
+        assert!(
+            list.get("objects")
+                .and_then(|v| v.as_array())
+                .map(|items| items
+                    .iter()
+                    .any(|o| o.get("key").and_then(|v| v.as_str()) == Some(key)))
+                .unwrap_or(false),
+            "列出的对象中没有 {key}"
+        );
+
+        // 6. GetObject 文本预览
+        let text = request(
+            &conn,
+            json!({ "action": "get_object_text", "bucket": bucket, "key": key }),
+        )
+        .await
+        .expect("GetObject 失败");
+        assert_eq!(text.get("text").and_then(|v| v.as_str()), Some(content));
+
+        // 7. 预签名 URL（匿名 GET）
+        let signed = request(
+            &conn,
+            json!({ "action": "presign_url", "bucket": bucket, "key": key, "expires_secs": 900 }),
+        )
+        .await
+        .expect("生成预签名 URL 失败");
+        let url = signed.get("url").and_then(|v| v.as_str()).unwrap();
+        let http = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .unwrap();
+        let body = http
+            .get(url)
+            .send()
+            .await
+            .expect("预签名 GET 请求失败")
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(body, content);
+
+        // 8. 下载对象
+        let downloaded = std::env::temp_dir().join(format!("orbit-rustfs-download-{stamp}.txt"));
+        transfer(
+            &conn,
+            json!({
+                "action": "download_file",
+                "bucket": bucket,
+                "key": key,
+                "local_path": downloaded.to_string_lossy(),
+            }),
+        )
+        .await
+        .expect("下载失败");
+        assert_eq!(std::fs::read_to_string(&downloaded).unwrap(), content);
+        let _ = std::fs::remove_file(&downloaded);
+
+        // 9. DeleteObject：另建临时对象并删除，保留主测试对象
+        let del_key = "orbit-data/delete-me.txt";
+        let tmp_local = std::env::temp_dir().join(format!("orbit-rustfs-delete-{stamp}.txt"));
+        std::fs::write(&tmp_local, "temporary object").unwrap();
+        transfer(
+            &conn,
+            json!({
+                "action": "upload_file",
+                "bucket": bucket,
+                "key": del_key,
+                "local_path": tmp_local.to_string_lossy(),
+            }),
+        )
+        .await
+        .expect("上传待删除对象失败");
+        let _ = std::fs::remove_file(&tmp_local);
+        request(
+            &conn,
+            json!({ "action": "delete_object", "bucket": bucket, "key": del_key }),
+        )
+        .await
+        .expect("DeleteObject 失败");
+        let after = request(
+            &conn,
+            json!({
+                "action": "list_objects",
+                "bucket": bucket,
+                "prefix": "orbit-data/",
+                "page": 1,
+                "page_size": 100,
+                "sort": "name-asc",
+                "refresh": true,
+            }),
+        )
+        .await
+        .expect("删除后 ListObjects 失败");
+        assert!(
+            after
+                .get("objects")
+                .and_then(|v| v.as_array())
+                .map(|items| !items
+                    .iter()
+                    .any(|o| o.get("key").and_then(|v| v.as_str()) == Some(del_key)))
+                .unwrap_or(true),
+            "DeleteObject 后对象仍然存在"
+        );
+        assert!(
+            request(
+                &conn,
+                json!({ "action": "head_object", "bucket": bucket, "key": del_key })
+            )
+            .await
+            .is_err(),
+            "DeleteObject 后 HeadObject 不应成功"
+        );
+
+        // 10. 临时 Bucket 创建 / 删除（不保留）
+        let tmp_bucket = format!("orbit-rustfs-tmp-{stamp}");
+        request(
+            &conn,
+            json!({ "action": "create_bucket", "bucket": tmp_bucket }),
+        )
+        .await
+        .expect("创建临时 Bucket 失败");
+        let listed = request(&conn, json!({ "action": "list_buckets" }))
+            .await
+            .unwrap();
+        assert!(
+            listed
+                .as_array()
+                .map(|list| list
+                    .iter()
+                    .any(|b| b.get("name").and_then(|v| v.as_str()) == Some(tmp_bucket.as_str())))
+                .unwrap_or(false),
+            "新建的临时 Bucket 未出现在列表中"
+        );
+        request(
+            &conn,
+            json!({ "action": "delete_bucket", "bucket": tmp_bucket }),
+        )
+        .await
+        .expect("删除临时 Bucket 失败");
+        let listed = request(&conn, json!({ "action": "list_buckets" }))
+            .await
+            .unwrap();
+        assert!(
+            listed
+                .as_array()
+                .map(|list| !list
+                    .iter()
+                    .any(|b| b.get("name").and_then(|v| v.as_str()) == Some(tmp_bucket.as_str())))
+                .unwrap_or(true),
+            "删除后临时 Bucket 仍然存在"
+        );
+
+        println!("RustFS 端到端测试通过，测试对象已保留: {bucket}/{key}");
     }
 }

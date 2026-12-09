@@ -30,7 +30,7 @@ export function KafkaWorkspace({ connId, initialTopic = "" }: { connId: string; 
   const connection = useStore(s => s.config?.connections.find(c => c.id === connId));
   const session = useStore(s => s.connSessions[connId]);
   const activeTab = useStore(s => s.activeTabId);
-  const view = useStore(s => s.view);
+  const settingsOpen = useStore(s => s.settingsOpen);
   const dialog = useStore(s => s.dialogOpen);
   const [panel, setPanel] = useState("topics"), [section, setSection] = useState("messages");
   const [topics, setTopics] = useState<Topic[]>([]), [topic, setTopic] = useState(initialTopic);
@@ -58,13 +58,13 @@ export function KafkaWorkspace({ connId, initialTopic = "" }: { connId: string; 
   const generation = useRef(0), epoch = useRef(0), inFlight = useRef(false), mounted = useRef(true);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const topicRef = useRef(topic), groupRef = useRef(group); topicRef.current = topic; groupRef.current = group;
-  const available = !!connection && !!session && view === "chat" && !(dialog && typeof dialog === "object" && dialog.id === connId);
+  const available = !!connection && !!session && !settingsOpen && !(dialog && typeof dialog === "object" && dialog.id === connId);
   const stop = useCallback(() => { epoch.current++; if (timer.current) clearTimeout(timer.current); timer.current = null; if (mounted.current) { setLive(false); setReading(false); } }, []);
   useEffect(() => {
     mounted.current = true;
     const unsubscribe = useStore.subscribe((s, prev) => {
       const resourceChanged = s.config?.connections.find(c => c.id === connId) !== prev.config?.connections.find(c => c.id === connId) || s.connSessions[connId] !== prev.connSessions[connId];
-      const suspended = s.view !== prev.view || (s.dialogOpen !== prev.dialogOpen && s.dialogOpen && typeof s.dialogOpen === "object" && s.dialogOpen.id === connId);
+      const suspended = s.settingsOpen !== prev.settingsOpen || (s.dialogOpen !== prev.dialogOpen && s.dialogOpen && typeof s.dialogOpen === "object" && s.dialogOpen.id === connId);
       if (resourceChanged || suspended) { generation.current++; stop(); }
       else if (s.activeTabId !== prev.activeTabId) stop();
     });

@@ -64,15 +64,14 @@ fn cell(row: &Row, i: usize) -> serde_json::Value {
     }
 }
 
-fn collect_rows(
-    stmt: &mut rusqlite::Statement<'_>,
-    limit: usize,
-) -> Result<QueryResult, String> {
+fn collect_rows(stmt: &mut rusqlite::Statement<'_>, limit: usize) -> Result<QueryResult, String> {
     let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
     let n = columns.len();
     let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut mapped = stmt
-        .query_map([], |row| Ok((0..n).map(|i| cell(row, i)).collect::<Vec<_>>()))
+        .query_map([], |row| {
+            Ok((0..n).map(|i| cell(row, i)).collect::<Vec<_>>())
+        })
         .map_err(|e| format!("查询失败: {e}"))?;
     while let Some(r) = mapped.next() {
         if rows.len() >= limit {
@@ -134,10 +133,7 @@ pub async fn list_columns(
 ) -> Result<Vec<ColumnInfo>, String> {
     let table = table.to_string();
     blocking(c, move |db| {
-        let sql = format!(
-            "PRAGMA table_info({})",
-            quote_ident(Quote::Double, &table)
-        );
+        let sql = format!("PRAGMA table_info({})", quote_ident(Quote::Double, &table));
         let mut stmt = db
             .prepare(&sql)
             .map_err(|e| format!("获取列信息失败: {e}"))?;
@@ -301,9 +297,14 @@ mod tests {
     #[tokio::test]
     async fn query_select_pragma_explain() {
         let (c, path) = fixture("select");
-        let r = query(&c, "", "SELECT id, name, age, score FROM users ORDER BY id", 500)
-            .await
-            .unwrap();
+        let r = query(
+            &c,
+            "",
+            "SELECT id, name, age, score FROM users ORDER BY id",
+            500,
+        )
+        .await
+        .unwrap();
         assert_eq!(r.columns, vec!["id", "name", "age", "score"]);
         assert_eq!(r.row_count, 3);
         assert_eq!(r.rows[0][1], Value::String("alice".into()));
@@ -319,11 +320,15 @@ mod tests {
         assert_eq!(r2.rows[0][0], Value::Null);
 
         // PRAGMA（查看索引入口）
-        let idx = query(&c, "", "PRAGMA index_list(\"users\")", 100).await.unwrap();
+        let idx = query(&c, "", "PRAGMA index_list(\"users\")", 100)
+            .await
+            .unwrap();
         assert!(idx.row_count >= 1);
 
         // EXPLAIN
-        let plan = query(&c, "", "EXPLAIN SELECT * FROM users", 100).await.unwrap();
+        let plan = query(&c, "", "EXPLAIN SELECT * FROM users", 100)
+            .await
+            .unwrap();
         assert!(plan.row_count > 0);
         let _ = std::fs::remove_file(path);
     }
@@ -353,7 +358,9 @@ mod tests {
         query(&c, "", "DELETE FROM notes WHERE id = 1", 100)
             .await
             .unwrap();
-        let r = query(&c, "", "SELECT COUNT(*) AS n FROM notes", 100).await.unwrap();
+        let r = query(&c, "", "SELECT COUNT(*) AS n FROM notes", 100)
+            .await
+            .unwrap();
         assert_eq!(r.rows[0][0], serde_json::json!(0));
 
         // 多条语句脚本（AI 生成的建库脚本常见形态）
@@ -365,7 +372,9 @@ mod tests {
         )
         .await
         .unwrap();
-        let r = query(&c, "", "SELECT SUM(a) AS s FROM t2", 100).await.unwrap();
+        let r = query(&c, "", "SELECT SUM(a) AS s FROM t2", 100)
+            .await
+            .unwrap();
         assert_eq!(r.rows[0][0], serde_json::json!(3));
 
         // 语法错误应返回错误而非 panic

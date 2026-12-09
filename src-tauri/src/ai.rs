@@ -63,7 +63,10 @@ async fn stream_once(
     }
     let client = reqwest::Client::new();
     let (request, body) = build_request(&client, model, messages, true);
-    let resp = request.json(&body).send().await
+    let resp = request
+        .json(&body)
+        .send()
+        .await
         .map_err(|_| "请求 AI 接口失败，请检查地址与网络连接".to_string())?;
 
     if !resp.status().is_success() {
@@ -87,7 +90,9 @@ async fn stream_once(
         let bytes = chunk.map_err(|_| "读取 AI 流失败".to_string())?;
         buf.extend_from_slice(&bytes);
         while let Some(pos) = buf.iter().position(|byte| *byte == b'\n') {
-            let line = String::from_utf8_lossy(&buf[..pos]).trim_end_matches('\r').to_string();
+            let line = String::from_utf8_lossy(&buf[..pos])
+                .trim_end_matches('\r')
+                .to_string();
             buf.drain(..=pos);
             if line.is_empty() {
                 if process_event(&model.protocol, &event, &data, channel)? {
@@ -133,16 +138,31 @@ fn build_request(
             if let Some(limit) = model.output_tokens.filter(|n| *n > 0) {
                 body["max_tokens"] = serde_json::json!(limit);
             }
-            (client.post(format!("{base}/chat/completions")).bearer_auth(&model.api_key), body)
+            (
+                client
+                    .post(format!("{base}/chat/completions"))
+                    .bearer_auth(&model.api_key),
+                body,
+            )
         }
         ModelProtocol::OpenaiResponses => {
             // Responses 接口用 instructions 承载 system，input 只放对话消息。
-            let instructions = messages.iter().filter(|m| m.role == "system")
-                .map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n\n");
-            let input: Vec<_> = messages.iter().filter(|m| m.role != "system").map(|m| serde_json::json!({
-                "role": m.role,
-                "content": m.content,
-            })).collect();
+            let instructions = messages
+                .iter()
+                .filter(|m| m.role == "system")
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let input: Vec<_> = messages
+                .iter()
+                .filter(|m| m.role != "system")
+                .map(|m| {
+                    serde_json::json!({
+                        "role": m.role,
+                        "content": m.content,
+                    })
+                })
+                .collect();
             let mut body = serde_json::json!({
                 "model": model.model,
                 "input": input,
@@ -154,13 +174,25 @@ fn build_request(
             if let Some(limit) = model.output_tokens.filter(|n| *n > 0) {
                 body["max_output_tokens"] = serde_json::json!(limit);
             }
-            (client.post(format!("{base}/responses")).bearer_auth(&model.api_key), body)
+            (
+                client
+                    .post(format!("{base}/responses"))
+                    .bearer_auth(&model.api_key),
+                body,
+            )
         }
         ModelProtocol::Anthropic => {
-            let system = messages.iter().filter(|m| m.role == "system")
-                .map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n\n");
-            let conversation: Vec<_> = messages.iter().filter(|m| m.role != "system")
-                .map(|m| serde_json::json!({"role": m.role, "content": m.content})).collect();
+            let system = messages
+                .iter()
+                .filter(|m| m.role == "system")
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let conversation: Vec<_> = messages
+                .iter()
+                .filter(|m| m.role != "system")
+                .map(|m| serde_json::json!({"role": m.role, "content": m.content}))
+                .collect();
             let mut body = serde_json::json!({
                 "model": model.model,
                 "messages": conversation,
@@ -171,18 +203,31 @@ fn build_request(
             if !system.is_empty() {
                 body["system"] = serde_json::json!(system);
             }
-            (client.post(format!("{base}/messages"))
-                .header("x-api-key", &model.api_key)
-                .header("anthropic-version", "2023-06-01"), body)
+            (
+                client
+                    .post(format!("{base}/messages"))
+                    .header("x-api-key", &model.api_key)
+                    .header("anthropic-version", "2023-06-01"),
+                body,
+            )
         }
         ModelProtocol::Gemini => {
-            let system = messages.iter().filter(|m| m.role == "system")
-                .map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n\n");
-            let contents: Vec<_> = messages.iter().filter(|m| m.role != "system")
-                .map(|m| serde_json::json!({
-                    "role": if m.role == "assistant" { "model" } else { "user" },
-                    "parts": [{"text": m.content}],
-                })).collect();
+            let system = messages
+                .iter()
+                .filter(|m| m.role == "system")
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let contents: Vec<_> = messages
+                .iter()
+                .filter(|m| m.role != "system")
+                .map(|m| {
+                    serde_json::json!({
+                        "role": if m.role == "assistant" { "model" } else { "user" },
+                        "parts": [{"text": m.content}],
+                    })
+                })
+                .collect();
             let mut body = serde_json::json!({"contents": contents});
             if !system.is_empty() {
                 body["systemInstruction"] = serde_json::json!({"parts": [{"text": system}]});
@@ -190,9 +235,17 @@ fn build_request(
             if let Some(limit) = model.output_tokens.filter(|n| *n > 0) {
                 body["generationConfig"] = serde_json::json!({"maxOutputTokens": limit});
             }
-            let action = if stream { "streamGenerateContent?alt=sse" } else { "generateContent" };
-            (client.post(format!("{base}/models/{}:{action}", model.model))
-                .header("x-goog-api-key", &model.api_key), body)
+            let action = if stream {
+                "streamGenerateContent?alt=sse"
+            } else {
+                "generateContent"
+            };
+            (
+                client
+                    .post(format!("{base}/models/{}:{action}", model.model))
+                    .header("x-goog-api-key", &model.api_key),
+                body,
+            )
         }
     };
     (request, body)
@@ -207,26 +260,47 @@ pub async fn test_model(model: &ModelConfig) -> Result<(), String> {
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|_| "无法创建测试请求".to_string())?;
-    let messages = [ChatMessage { role: "user".to_string(), content: "Hi".to_string() }];
+    let messages = [ChatMessage {
+        role: "user".to_string(),
+        content: "Hi".to_string(),
+    }];
     let (request, mut body) = build_request(&client, model, &messages, false);
     match model.protocol {
-        ModelProtocol::Openai | ModelProtocol::Anthropic => body["max_tokens"] = serde_json::json!(1),
+        ModelProtocol::Openai | ModelProtocol::Anthropic => {
+            body["max_tokens"] = serde_json::json!(1)
+        }
         ModelProtocol::OpenaiResponses => {}
-        ModelProtocol::Gemini => body["generationConfig"] = serde_json::json!({"maxOutputTokens": 1}),
+        ModelProtocol::Gemini => {
+            body["generationConfig"] = serde_json::json!({"maxOutputTokens": 1})
+        }
     }
-    let response = request.json(&body).send().await
+    let response = request
+        .json(&body)
+        .send()
+        .await
         .map_err(|_| "测试请求失败，请检查接口地址与网络连接".to_string())?;
     if !response.status().is_success() {
         return Err(format!("模型测试失败：HTTP {}", response.status()));
     }
-    let value: serde_json::Value = response.json().await
+    let value: serde_json::Value = response
+        .json()
+        .await
         .map_err(|_| "模型测试失败：响应不是有效 JSON".to_string())?;
     let valid = match model.protocol {
-        ModelProtocol::Openai => value["choices"].as_array().is_some_and(|items| !items.is_empty()),
-        ModelProtocol::OpenaiResponses => value["object"] == "response" && value["status"] == "completed"
-            && value["output"].as_array().is_some_and(|items| !items.is_empty()),
+        ModelProtocol::Openai => value["choices"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        ModelProtocol::OpenaiResponses => {
+            value["object"] == "response"
+                && value["status"] == "completed"
+                && value["output"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
+        }
         ModelProtocol::Anthropic => value["content"].as_array().is_some(),
-        ModelProtocol::Gemini => value["candidates"].as_array().is_some_and(|items| !items.is_empty()),
+        ModelProtocol::Gemini => value["candidates"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
     };
     if !valid || value.get("error").is_some() {
         return Err("模型测试失败：未收到有效的模型响应".to_string());
@@ -252,14 +326,18 @@ fn process_event(
             return Err("AI 接口返回流式错误".to_string());
         }
         if matches!(protocol, ModelProtocol::OpenaiResponses)
-            && (value["type"] == "response.failed" || value["type"] == "response.incomplete") {
+            && (value["type"] == "response.failed" || value["type"] == "response.incomplete")
+        {
             return Err("AI 接口返回未完成的响应".to_string());
         }
         let text = match protocol {
             ModelProtocol::Openai => value["choices"][0]["delta"]["content"].as_str(),
-            ModelProtocol::OpenaiResponses if value["type"] == "response.output_text.delta" => value["delta"].as_str(),
-            ModelProtocol::Anthropic if value["type"] == "content_block_delta" =>
-                value["delta"]["text"].as_str(),
+            ModelProtocol::OpenaiResponses if value["type"] == "response.output_text.delta" => {
+                value["delta"].as_str()
+            }
+            ModelProtocol::Anthropic if value["type"] == "content_block_delta" => {
+                value["delta"]["text"].as_str()
+            }
             ModelProtocol::Gemini => value["candidates"][0]["content"]["parts"][0]["text"].as_str(),
             _ => None,
         };
@@ -325,7 +403,10 @@ struct AgentAction {
 }
 
 /// 执行一轮 Agent 决策：组装提示词 → 请求模型 → 解析 JSON 动作 → 判定授权级别。
-pub async fn agent_step(model: &ModelConfig, input: &AgentInput) -> Result<AgentStepResult, String> {
+pub async fn agent_step(
+    model: &ModelConfig,
+    input: &AgentInput,
+) -> Result<AgentStepResult, String> {
     if input.goal.trim().is_empty() {
         return Err("请先填写目标".to_string());
     }
@@ -353,7 +434,11 @@ pub async fn agent_step(model: &ModelConfig, input: &AgentInput) -> Result<Agent
         requires_auth: verdict.requires_auth,
         auth_reason: verdict.reason,
         danger: verdict.danger,
-        danger_reason: if verdict.danger { verdict.danger_reason } else { None },
+        danger_reason: if verdict.danger {
+            verdict.danger_reason
+        } else {
+            None
+        },
         raw,
     })
 }
@@ -438,11 +523,14 @@ fn response_text(protocol: &ModelProtocol, value: &serde_json::Value) -> String 
 
 fn agent_system_prompt(db_type: &str) -> String {
     let mut lines = vec![
-        "你是 OrbitData 的数据库智能助手，可以直接在当前连接上逐步执行命令并读取执行结果。".to_string(),
+        "你是 OrbitData 的数据库智能助手，可以直接在当前连接上逐步执行命令并读取执行结果。"
+            .to_string(),
         "你只能输出一个 JSON 对象，不要输出解释、Markdown 代码块或任何多余文字。".to_string(),
         "两种合法形式：".to_string(),
-        r#"{"action":"run","thought":"一句话说明这一步要做什么","command":"一条可直接执行的命令"}"#.to_string(),
-        r#"{"action":"done","thought":"可选","summary":"面向用户的最终结论，可用 Markdown"}"#.to_string(),
+        r#"{"action":"run","thought":"一句话说明这一步要做什么","command":"一条可直接执行的命令"}"#
+            .to_string(),
+        r#"{"action":"done","thought":"可选","summary":"面向用户的最终结论，可用 Markdown"}"#
+            .to_string(),
         "规则：".to_string(),
         "- 一次只给一条命令；系统执行后会把结果回填给你，再让你决定下一步。".to_string(),
         "- 只读查询会被直接执行；写入、修改、删除、DDL 等操作会先请求用户确认。".to_string(),
@@ -463,6 +551,15 @@ fn agent_system_prompt(db_type: &str) -> String {
         ),
         "mongodb" => lines.push(
             "当前环境是 MongoDB：禁止生成 SQL。command 为单个 JSON 命令对象，例如 {\"find\":\"集合名\",\"filter\":{},\"limit\":20}；也支持 shell 写法 db.集合名.find({}).limit(20)。使用上下文中的数据库与集合名；不确定集合有哪些字段时先执行 {\"listCollections\":1} 或用 find 采样再决定。读取使用 find、aggregate、count、distinct、listIndexes、listCollections、collStats、dbStats；插入、更新、删除、建集合、建索引、重命名、drop 等操作会先请求用户确认。对象/日期等特殊值用 Extended JSON（如 {\"$oid\":\"...\"}、{\"$date\":\"...\"}）；查询尽量带 limit；最终展示可执行代码块时使用 json 语言标记。".to_string(),
+        ),
+        "neo4j" => lines.push(
+            "当前环境是 Neo4j：禁止生成 SQL。command 必须是单条 Cypher 语句，例如 MATCH (n:Person) RETURN n LIMIT 20；使用上下文中的数据库和标签/关系名，不确定字段时先用 MATCH (n) RETURN n LIMIT 5 采样。读取使用 MATCH / RETURN / WITH / UNWIND / SHOW / EXPLAIN，写入（CREATE / MERGE / SET / REMOVE / DELETE）会先请求用户确认；无条件 DELETE 与 DROP 会额外二次确认。查询尽量带 LIMIT，最终展示可执行代码块时使用 cypher 语言标记。".to_string(),
+        ),
+        "influxdb3" => lines.push(
+            "当前环境是 InfluxDB 3（DataFusion SQL）：command 必须是单条只读 SQL（SELECT / SHOW / EXPLAIN / WITH），查询尽量带 LIMIT。时间列名为 time，Measurements 位于 iox schema，数据库是 InfluxDB 的 database；不要生成 INSERT / UPDATE / DELETE / DDL，写入只能通过 Line Protocol。".to_string(),
+        ),
+        "prometheus" => lines.push(
+            "当前环境是 Prometheus：禁止生成 SQL。command 必须是单条 PromQL 查询，例如 up 或 sum(rate(http_requests_total[5m])) by (job)；使用上下文中的真实指标名与标签，PromQL 只读；展示可执行代码块时使用 promql 语言标记。".to_string(),
         ),
         "mysql" | "postgres" | "sqlserver" | "clickhouse" => {
             let label = match db_type {
@@ -516,7 +613,10 @@ fn tail_text(text: &str, max_chars: usize) -> String {
         return chars.into_iter().collect();
     }
     let skipped = chars.len() - max_chars;
-    format!("…（省略前 {skipped} 字符）\n{}", chars[skipped..].iter().collect::<String>())
+    format!(
+        "…（省略前 {skipped} 字符）\n{}",
+        chars[skipped..].iter().collect::<String>()
+    )
 }
 
 /// 从模型回复中提取最后一个合法 JSON 动作，容忍 ```json 包裹与夹带文字。
@@ -530,7 +630,9 @@ fn parse_agent_action(raw: &str) -> Result<AgentAction, String> {
         }
     }
     let preview: String = raw.chars().take(300).collect();
-    Err(format!("无法解析 AI 返回的动作，请重试。原始回复：{preview}"))
+    Err(format!(
+        "无法解析 AI 返回的动作，请重试。原始回复：{preview}"
+    ))
 }
 
 fn strip_code_fence(raw: &str) -> &str {
@@ -589,19 +691,37 @@ fn action_from_value(value: &serde_json::Value) -> Result<Option<AgentAction>, S
         Some(action) => action.trim().to_ascii_lowercase(),
         None => return Ok(None),
     };
-    let thought = value["thought"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let thought = value["thought"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     match action.as_str() {
         "run" => {
             let command = value["command"].as_str().unwrap_or("").trim().to_string();
             if command.is_empty() {
                 return Err("AI 返回了执行动作但没有命令".to_string());
             }
-            Ok(Some(AgentAction { action, thought, command: Some(command), summary: None }))
+            Ok(Some(AgentAction {
+                action,
+                thought,
+                command: Some(command),
+                summary: None,
+            }))
         }
         "done" => {
-            let summary = value["summary"].as_str().map(str::trim).filter(|s| !s.is_empty())
-                .unwrap_or("任务已完成。").to_string();
-            Ok(Some(AgentAction { action, thought, command: None, summary: Some(summary) }))
+            let summary = value["summary"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("任务已完成。")
+                .to_string();
+            Ok(Some(AgentAction {
+                action,
+                thought,
+                command: None,
+                summary: Some(summary),
+            }))
         }
         _ => Ok(None),
     }
@@ -620,10 +740,20 @@ struct Verdict {
 
 impl Verdict {
     fn safe() -> Self {
-        Self { requires_auth: false, reason: None, danger: false, danger_reason: None }
+        Self {
+            requires_auth: false,
+            reason: None,
+            danger: false,
+            danger_reason: None,
+        }
     }
     fn auth(reason: &str) -> Self {
-        Self { requires_auth: true, reason: Some(reason.to_string()), danger: false, danger_reason: None }
+        Self {
+            requires_auth: true,
+            reason: Some(reason.to_string()),
+            danger: false,
+            danger_reason: None,
+        }
     }
     fn destructive(reason: &str) -> Self {
         Self {
@@ -641,6 +771,8 @@ fn classify_command(db_type: &str, command: &str) -> Verdict {
         "elasticsearch" => classify_es(command),
         "milvus" => classify_milvus(command),
         "mongodb" => classify_mongo(command),
+        "neo4j" => classify_cypher(command),
+        "prometheus" => classify_promql(command),
         _ => classify_sql(command),
     }
 }
@@ -653,11 +785,16 @@ fn classify_sql(command: &str) -> Verdict {
     let statements = up.trim_end_matches(';');
     let multi = statements.contains(';');
 
-    let read_heads = ["SELECT", "SHOW", "DESC", "DESCRIBE", "EXPLAIN", "WITH", "PRAGMA"];
+    let read_heads = [
+        "SELECT", "SHOW", "DESC", "DESCRIBE", "EXPLAIN", "WITH", "PRAGMA",
+    ];
     let writes = ["INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "UPSERT"];
     let ddl = ["CREATE", "ALTER", "RENAME"];
     let drops = ["DROP", "TRUNCATE"];
-    let others = ["GRANT", "REVOKE", "CALL", "EXEC", "EXECUTE", "SET", "USE", "COPY", "VACUUM", "ANALYZE", "OPTIMIZE", "KILL", "LOCK", "FLUSH"];
+    let others = [
+        "GRANT", "REVOKE", "CALL", "EXEC", "EXECUTE", "SET", "USE", "COPY", "VACUUM", "ANALYZE",
+        "OPTIMIZE", "KILL", "LOCK", "FLUSH",
+    ];
 
     let head = statements.trim().split_whitespace().next().unwrap_or("");
     let has_write = has_any_word(statements, &writes);
@@ -677,7 +814,9 @@ fn classify_sql(command: &str) -> Verdict {
     if has_ddl && has_word(statements, "DROP") {
         return Verdict::destructive("修改表结构并删除字段或约束");
     }
-    if (has_word(statements, "DELETE") || has_word(statements, "UPDATE")) && !has_word(statements, "WHERE") {
+    if (has_word(statements, "DELETE") || has_word(statements, "UPDATE"))
+        && !has_word(statements, "WHERE")
+    {
         return Verdict::destructive("无条件修改或删除全部数据");
     }
     if has_ddl {
@@ -696,13 +835,58 @@ fn classify_sql(command: &str) -> Verdict {
 }
 
 fn classify_redis(command: &str) -> Verdict {
-    let first = command.trim().split_whitespace().next().unwrap_or("").to_ascii_uppercase();
+    let first = command
+        .trim()
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
     let reads = [
-        "GET", "MGET", "STRLEN", "GETRANGE", "EXISTS", "TYPE", "TTL", "PTTL", "KEYS", "SCAN",
-        "DBSIZE", "INFO", "PING", "ECHO", "HGET", "HMGET", "HGETALL", "HKEYS", "HVALS", "HLEN",
-        "HEXISTS", "HSCAN", "LLEN", "LRANGE", "LINDEX", "LPOS", "SMEMBERS", "SCARD", "SISMEMBER",
-        "SMISMEMBER", "SSCAN", "ZRANGE", "ZREVRANGE", "ZRANGEBYSCORE", "ZSCORE", "ZCARD", "ZCOUNT",
-        "ZSCAN", "ZRANK", "ZREVRANK", "PFCOUNT", "XRANGE", "XREVRANGE", "XLEN", "XINFO",
+        "GET",
+        "MGET",
+        "STRLEN",
+        "GETRANGE",
+        "EXISTS",
+        "TYPE",
+        "TTL",
+        "PTTL",
+        "KEYS",
+        "SCAN",
+        "DBSIZE",
+        "INFO",
+        "PING",
+        "ECHO",
+        "HGET",
+        "HMGET",
+        "HGETALL",
+        "HKEYS",
+        "HVALS",
+        "HLEN",
+        "HEXISTS",
+        "HSCAN",
+        "LLEN",
+        "LRANGE",
+        "LINDEX",
+        "LPOS",
+        "SMEMBERS",
+        "SCARD",
+        "SISMEMBER",
+        "SMISMEMBER",
+        "SSCAN",
+        "ZRANGE",
+        "ZREVRANGE",
+        "ZRANGEBYSCORE",
+        "ZSCORE",
+        "ZCARD",
+        "ZCOUNT",
+        "ZSCAN",
+        "ZRANK",
+        "ZREVRANK",
+        "PFCOUNT",
+        "XRANGE",
+        "XREVRANGE",
+        "XLEN",
+        "XINFO",
     ];
     let destructive = ["FLUSHALL", "FLUSHDB"];
     let writes = [
@@ -733,7 +917,10 @@ fn classify_milvus(command: &str) -> Verdict {
     // 与执行器使用相同请求格式解析，仅精确匹配只读操作，未知请求必须确认。
     let operation = if text.starts_with('{') {
         serde_json::from_str::<Value>(text).ok().and_then(|body| {
-            body.as_object()?.get("operation")?.as_str().map(str::to_owned)
+            body.as_object()?
+                .get("operation")?
+                .as_str()
+                .map(str::to_owned)
         })
     } else {
         let split = text.find('{').unwrap_or(text.len());
@@ -747,14 +934,27 @@ fn classify_milvus(command: &str) -> Verdict {
         }
     };
     match operation.as_deref() {
-        Some("databases/list" | "databases/describe"
-            | "collections/list" | "collections/describe" | "collections/get_stats" | "collections/get_load_state"
-            | "entities/query" | "entities/search" | "entities/hybrid_search" | "entities/get"
-            | "indexes/list" | "indexes/describe"
-            | "partitions/list" | "partitions/has" | "partitions/get_stats") => Verdict::safe(),
-        Some("databases/drop" | "collections/drop" | "entities/delete" | "indexes/drop" | "partitions/drop") => {
-            Verdict::destructive("删除 Milvus 数据或数据库对象")
-        }
+        Some(
+            "databases/list"
+            | "databases/describe"
+            | "collections/list"
+            | "collections/describe"
+            | "collections/get_stats"
+            | "collections/get_load_state"
+            | "entities/query"
+            | "entities/search"
+            | "entities/hybrid_search"
+            | "entities/get"
+            | "indexes/list"
+            | "indexes/describe"
+            | "partitions/list"
+            | "partitions/has"
+            | "partitions/get_stats",
+        ) => Verdict::safe(),
+        Some(
+            "databases/drop" | "collections/drop" | "entities/delete" | "indexes/drop"
+            | "partitions/drop",
+        ) => Verdict::destructive("删除 Milvus 数据或数据库对象"),
         _ => Verdict::auth("写入、修改 Milvus 状态或执行未知请求"),
     }
 }
@@ -765,16 +965,49 @@ fn classify_mongo(command: &str) -> Verdict {
     };
     let op = operation.to_ascii_lowercase();
     let reads = [
-        "find", "findone", "count", "countdocuments", "aggregate", "distinct", "getindexes",
-        "listindexes", "listcollections", "listdatabases", "collstats", "dbstats", "explain",
-        "stats", "hello", "ismaster", "buildinfo", "serverstatus", "getmore",
+        "find",
+        "findone",
+        "count",
+        "countdocuments",
+        "aggregate",
+        "distinct",
+        "getindexes",
+        "listindexes",
+        "listcollections",
+        "listdatabases",
+        "collstats",
+        "dbstats",
+        "explain",
+        "stats",
+        "hello",
+        "ismaster",
+        "buildinfo",
+        "serverstatus",
+        "getmore",
     ];
     let drops = ["drop", "dropdatabase", "dropindexes"];
     let writes = [
-        "insert", "insertone", "insertmany", "update", "updateone", "updatemany", "replaceone",
-        "delete", "deletemany", "deleteone", "findandmodify", "findoneandupdate",
-        "findoneanddelete", "findoneandreplace", "create", "createindex", "createindexes",
-        "renamecollection", "rename", "compact", "setparametersoncollection",
+        "insert",
+        "insertone",
+        "insertmany",
+        "update",
+        "updateone",
+        "updatemany",
+        "replaceone",
+        "delete",
+        "deletemany",
+        "deleteone",
+        "findandmodify",
+        "findoneandupdate",
+        "findoneanddelete",
+        "findoneandreplace",
+        "create",
+        "createindex",
+        "createindexes",
+        "renamecollection",
+        "rename",
+        "compact",
+        "setparametersoncollection",
     ];
     if drops.contains(&op.as_str()) {
         return Verdict::destructive("删除 MongoDB 数据库 / 集合 / 索引");
@@ -822,7 +1055,11 @@ fn classify_es(command: &str) -> Verdict {
         "POST" if lowered.contains("_search") || lowered.contains("_count") => Verdict::safe(),
         "DELETE" => Verdict::destructive("删除索引或文档"),
         "POST" | "PUT" | "PATCH" => {
-            if has_body || lowered.contains("_bulk") || lowered.contains("_doc") || lowered.contains("_update") {
+            if has_body
+                || lowered.contains("_bulk")
+                || lowered.contains("_doc")
+                || lowered.contains("_update")
+            {
                 Verdict::auth("写入数据或修改索引配置")
             } else {
                 Verdict::auth("修改索引状态")
@@ -830,6 +1067,93 @@ fn classify_es(command: &str) -> Verdict {
         }
         _ => Verdict::auth("执行未知的 Elasticsearch 请求"),
     }
+}
+
+fn strip_cypher_comments(cypher: &str) -> String {
+    let mut out = String::new();
+    let mut chars = cypher.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '/' && chars.peek() == Some(&'/') {
+            for next in chars.by_ref() {
+                if next == '\n' {
+                    break;
+                }
+            }
+            out.push(' ');
+        } else if ch == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            let mut prev = '\0';
+            for next in chars.by_ref() {
+                if prev == '*' && next == '/' {
+                    break;
+                }
+                prev = next;
+            }
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// PromQL 是只读查询语言，没有写入 / 删除语义，非空即直接执行。
+fn classify_promql(command: &str) -> Verdict {
+    if command.trim().is_empty() {
+        return Verdict::auth("空命令");
+    }
+    Verdict::safe()
+}
+
+/// Cypher 与 SQL 的写关键字重叠但读关键字不同（MATCH / RETURN），单独分类。
+fn classify_cypher(command: &str) -> Verdict {
+    let text = strip_cypher_comments(command).trim().to_ascii_uppercase();
+    if text.is_empty() {
+        return Verdict::auth("空命令");
+    }
+    if text.trim_end_matches(';').contains(';') {
+        return Verdict::auth("包含多条语句");
+    }
+    let head = text.split_whitespace().next().unwrap_or("");
+    if head == "EXPLAIN" || head == "PROFILE" {
+        return Verdict::safe();
+    }
+    if has_word(&text, "DROP") || (has_word(&text, "DETACH") && has_word(&text, "DELETE")) {
+        return Verdict::destructive("删除图数据或数据库对象");
+    }
+    // Cypher 的过滤条件既可能是 WHERE，也可能写在 MATCH 的属性映射里。
+    let has_filter = has_word(&text, "WHERE") || text.contains('{');
+    if has_word(&text, "DELETE") && !has_filter {
+        return Verdict::destructive("无条件删除节点或关系");
+    }
+    if has_any_word(&text, &["CREATE", "MERGE", "SET", "REMOVE", "DELETE"]) {
+        return Verdict::auth("修改图数据");
+    }
+    if head == "SHOW"
+        || head == "MATCH"
+        || head == "OPTIONAL"
+        || head == "WITH"
+        || head == "UNWIND"
+        || head == "RETURN"
+        || head == "USING"
+    {
+        return Verdict::safe();
+    }
+    if head == "CALL" {
+        let read_only = [
+            "CALL DB.LABELS",
+            "CALL DB.RELATIONSHIPTYPES",
+            "CALL DB.PROPERTYKEYS",
+            "CALL DB.SCHEMA.",
+            "CALL DBMS.COMPONENTVERSIONS",
+            "CALL DBMS.PROCEDURES",
+        ];
+        if read_only.iter().any(|prefix| text.starts_with(prefix)) {
+            return Verdict::safe();
+        }
+        return Verdict::auth("执行可能修改数据库状态的存储过程");
+    }
+    Verdict::auth("执行未知类型的 Cypher 命令")
 }
 
 fn strip_sql_comments(sql: &str) -> String {
@@ -875,7 +1199,8 @@ fn has_word(haystack: &str, needle: &str) -> bool {
     while index + needle.len() <= bytes.len() {
         if &bytes[index..index + needle.len()] == needle {
             let before_ok = index == 0 || !is_word_char(bytes[index - 1]);
-            let after_ok = index + needle.len() == bytes.len() || !is_word_char(bytes[index + needle.len()]);
+            let after_ok =
+                index + needle.len() == bytes.len() || !is_word_char(bytes[index + needle.len()]);
             if before_ok && after_ok {
                 return true;
             }
@@ -887,4 +1212,43 @@ fn has_word(haystack: &str, needle: &str) -> bool {
 
 fn has_any_word(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| has_word(haystack, needle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_cypher_commands() {
+        let read = classify_cypher("MATCH (n:Person) WHERE n.age > 18 RETURN n LIMIT 10");
+        assert!(
+            !read.requires_auth && !read.danger,
+            "只读 Cypher 应直接执行"
+        );
+
+        let schema = classify_cypher("// 元数据\nCALL db.labels() YIELD label RETURN label");
+        assert!(!schema.requires_auth, "只读元数据过程应直接执行");
+
+        let write = classify_cypher("MERGE (n:Person {id: 1}) SET n.name = 'A'");
+        assert!(write.requires_auth && !write.danger, "写入应请求确认");
+
+        let delete = classify_cypher("MATCH (n:Person) DELETE n");
+        assert!(delete.danger, "无条件删除应二次确认");
+
+        let safe_delete = classify_cypher("MATCH (n:Person {id: 1}) DELETE n");
+        assert!(
+            safe_delete.requires_auth && !safe_delete.danger,
+            "带条件的删除只需确认"
+        );
+
+        let drop = classify_cypher("DROP DATABASE demo");
+        assert!(drop.danger, "DROP 应二次确认");
+    }
+
+    #[test]
+    fn classifies_promql_commands() {
+        let read = classify_promql("sum(rate(http_requests_total[5m])) by (job)");
+        assert!(!read.requires_auth && !read.danger, "PromQL 为只读查询");
+        assert!(classify_promql("   ").requires_auth, "空命令应拦截");
+    }
 }

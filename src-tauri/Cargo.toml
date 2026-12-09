@@ -37,13 +37,15 @@ tokio-util = { version = "0.7", features = ["compat", "io"] }
 rdkafka = { version = "0.39", features = ["cmake-build", "ssl-vendored"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 futures-util = "0.3"
+# MCP 服务：对外提供 Streamable HTTP 接口
+axum = "0.8"
 # 更新源版本比较（GitHub Releases / R2 两个 latest.json 取较大者）
 semver = "1"
 # Git 同步：内置 libgit2（vendored），不依赖系统安装的 git
 git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2", "https"] }
 urlencoding = "2"
 rust_decimal = "1"
-uuid = "1"
+uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 rumqttc = { version = "0.25.1", features = ["websocket"] }
 # 显式指定 rustls 加密后端：依赖图中 ring 与 aws-lc-rs 同时启用时，

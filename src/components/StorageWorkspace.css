@@ -84,6 +84,10 @@
   color: #fff;
 }
 
+.oss-header button.danger {
+  color: var(--danger, #ef4444);
+}
+
 .oss-header button:disabled,
 .oss-toolbar button:disabled,
 .oss-footer button:disabled,

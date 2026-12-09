@@ -266,12 +266,11 @@ pub async fn test(c: &Connection) -> Result<String, String> {
 
 pub async fn list_databases(c: &Connection) -> Result<Vec<String>, String> {
     let pool = connect(c, "").await?;
-    let rows = sqlx::query(
-        "SELECT datname FROM pg_database WHERE NOT datistemplate ORDER BY datname",
-    )
-    .fetch_all(&*pool)
-    .await
-    .map_err(|e| format!("获取数据库列表失败: {e}"))?;
+    let rows =
+        sqlx::query("SELECT datname FROM pg_database WHERE NOT datistemplate ORDER BY datname")
+            .fetch_all(&*pool)
+            .await
+            .map_err(|e| format!("获取数据库列表失败: {e}"))?;
     Ok(rows
         .iter()
         .map(|r| cell(r, 0).as_str().unwrap_or_default().to_string())
@@ -369,7 +368,12 @@ pub async fn query(
         .map_err(|e| format!("查询失败: {e}"))?;
     let columns: Vec<String> = rows
         .first()
-        .map(|r| r.columns().iter().map(|col| col.name().to_string()).collect())
+        .map(|r| {
+            r.columns()
+                .iter()
+                .map(|col| col.name().to_string())
+                .collect()
+        })
         .unwrap_or_default();
     let mut out: Vec<Vec<serde_json::Value>> = Vec::new();
     for row in rows.iter().take(limit) {
@@ -392,17 +396,30 @@ pub async fn update_rows(
 ) -> Result<usize, String> {
     let target = super::qualified_name(super::Quote::Double, "", table);
     let pool = connect(c, database).await?;
-    let mut tx = pool.begin().await.map_err(|e| format!("开启事务失败: {e}"))?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| format!("开启事务失败: {e}"))?;
     let mut affected = 0usize;
     for row in rows {
-        let sql = super::update_statement("UPDATE", &target, "SET", row, super::Quote::Double, false)?;
+        let sql = super::update_statement(
+            "UPDATE",
+            &target,
+            "SET",
+            row,
+            super::Quote::Double,
+            false,
+            false,
+        )?;
         let result = sqlx::query(&sql)
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("更新失败: {e}"))?;
         affected += result.rows_affected() as usize;
     }
-    tx.commit().await.map_err(|e| format!("提交事务失败: {e}"))?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("提交事务失败: {e}"))?;
     Ok(affected)
 }
 
@@ -425,7 +442,11 @@ mod tests {
             username: std::env::var("PG_TEST_USER").unwrap_or_default(),
             password: std::env::var("PG_TEST_PASSWORD").unwrap_or_default(),
             database: std::env::var("PG_TEST_DATABASE").unwrap_or_else(|_| "postgres".into()),
-            tls: Some(std::env::var("PG_TEST_TLS").map(|v| v == "1").unwrap_or(false)),
+            tls: Some(
+                std::env::var("PG_TEST_TLS")
+                    .map(|v| v == "1")
+                    .unwrap_or(false),
+            ),
             tls_skip_verify: std::env::var("PG_TEST_TLS_SKIP_VERIFY")
                 .map(|v| v == "1")
                 .unwrap_or(false),
@@ -434,7 +455,9 @@ mod tests {
     }
 
     async fn exec(c: &Connection, db: &str, sql: &str) {
-        query(c, db, sql, 1).await.unwrap_or_else(|e| panic!("执行失败: {sql}\n{e}"));
+        query(c, db, sql, 1)
+            .await
+            .unwrap_or_else(|e| panic!("执行失败: {sql}\n{e}"));
     }
 
     /// 真实实例联调：通过 PG_TEST_HOST 等环境变量提供连接信息，默认跳过。
@@ -487,7 +510,12 @@ mod tests {
                 .iter()
                 .find(|t| t.name == name)
                 .map(|t| t.table_type.as_str())
-                .unwrap_or_else(|| panic!("缺少 {name}: {:?}", tables.iter().map(|t| &t.name).collect::<Vec<_>>()))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "缺少 {name}: {:?}",
+                        tables.iter().map(|t| &t.name).collect::<Vec<_>>()
+                    )
+                })
         };
         assert_eq!(kind_of("orbitdata_it.orbitdata_pg_types"), "table");
         assert_eq!(kind_of("orbitdata_it.orbitdata_pg_view"), "view");
@@ -511,7 +539,11 @@ mod tests {
         let cols = list_columns(&c, &db, "orbitdata_it.orbitdata_pg_types")
             .await
             .expect("列信息失败");
-        let col = |name: &str| cols.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("缺少列 {name}"));
+        let col = |name: &str| {
+            cols.iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("缺少列 {name}"))
+        };
         assert_eq!(cols.len(), 7);
         assert_eq!(col("id").data_type, "bigint");
         assert_eq!(col("id").key, "PRI");
@@ -523,7 +555,9 @@ mod tests {
         assert_eq!(col("payload").data_type, "jsonb");
         assert_eq!(col("tags").data_type, "text[]");
         // 不带 schema 前缀时按当前 schema 查（公开表）
-        let public_cols = list_columns(&c, &db, &public_ref).await.expect("公开表列信息失败");
+        let public_cols = list_columns(&c, &db, &public_ref)
+            .await
+            .expect("公开表列信息失败");
         assert_eq!(public_cols.len(), 2);
         assert_eq!(public_cols[0].key, "PRI");
 
@@ -543,9 +577,14 @@ mod tests {
         assert_eq!(result.rows[0][3], serde_json::json!(true));
         assert_eq!(result.rows[0][4], serde_json::json!({"k": 1}));
         assert_eq!(result.rows[0][5], serde_json::json!(["a", "b"]));
-        let limited = query(&c, &db, "SELECT id FROM orbitdata_it.orbitdata_pg_types ORDER BY id", 1)
-            .await
-            .expect("限量查询失败");
+        let limited = query(
+            &c,
+            &db,
+            "SELECT id FROM orbitdata_it.orbitdata_pg_types ORDER BY id",
+            1,
+        )
+        .await
+        .expect("限量查询失败");
         assert_eq!(limited.row_count, 1);
 
         // 结果集按主键更新（非 public schema 的限定名）
@@ -554,8 +593,14 @@ mod tests {
             &db,
             "orbitdata_it.orbitdata_pg_types",
             &[RowUpdate {
-                keys: vec![GridCell { column: "id".into(), value: serde_json::json!(1) }],
-                values: vec![GridCell { column: "name".into(), value: serde_json::json!("alpha-updated") }],
+                keys: vec![GridCell {
+                    column: "id".into(),
+                    value: serde_json::json!(1),
+                }],
+                values: vec![GridCell {
+                    column: "name".into(),
+                    value: serde_json::json!("alpha-updated"),
+                }],
             }],
         )
         .await
@@ -593,15 +638,31 @@ mod tests {
         )
         .await
         .expect("索引查询失败");
-        assert!(indexes.rows.iter().any(|r| r[0] == serde_json::json!("orbitdata_pg_types_pkey")));
-        assert!(indexes.rows.iter().any(|r| r[0] == serde_json::json!("orbitdata_pg_types_name_idx")));
-        let plan = query(&c, &db, "EXPLAIN SELECT * FROM orbitdata_it.orbitdata_pg_types", 100)
-            .await
-            .expect("EXPLAIN 失败");
+        assert!(indexes
+            .rows
+            .iter()
+            .any(|r| r[0] == serde_json::json!("orbitdata_pg_types_pkey")));
+        assert!(indexes
+            .rows
+            .iter()
+            .any(|r| r[0] == serde_json::json!("orbitdata_pg_types_name_idx")));
+        let plan = query(
+            &c,
+            &db,
+            "EXPLAIN SELECT * FROM orbitdata_it.orbitdata_pg_types",
+            100,
+        )
+        .await
+        .expect("EXPLAIN 失败");
         assert!(plan.row_count > 0);
-        let count = query(&c, &db, "SELECT COUNT(*) FROM orbitdata_it.orbitdata_pg_types", 1)
-            .await
-            .expect("行计数失败");
+        let count = query(
+            &c,
+            &db,
+            "SELECT COUNT(*) FROM orbitdata_it.orbitdata_pg_types",
+            1,
+        )
+        .await
+        .expect("行计数失败");
         assert_eq!(count.rows[0][0], serde_json::json!(2));
 
         // 建库 / 删库 / 建表 / 删表
@@ -617,7 +678,9 @@ mod tests {
         )
         .await;
         let tables = list_tables(&c, &db).await.expect("表列表失败");
-        assert!(tables.iter().any(|t| t.name == "orbitdata_it.orbitdata_pg_created"));
+        assert!(tables
+            .iter()
+            .any(|t| t.name == "orbitdata_it.orbitdata_pg_created"));
         exec(&c, &db, "DROP TABLE orbitdata_it.orbitdata_pg_created").await;
     }
 
@@ -697,12 +760,26 @@ mod tests {
         let count = |sql: &'static str| async {
             query(&c, &db, sql, 1).await.expect("计数失败").rows[0][0].clone()
         };
-        assert_eq!(count("SELECT COUNT(*) FROM orbitdata_demo.customers").await, serde_json::json!(30));
-        assert_eq!(count("SELECT COUNT(*) FROM orbitdata_demo.orders").await, serde_json::json!(120));
-        assert_eq!(count("SELECT COUNT(*) FROM orbitdata_demo.v_customer_stats").await, serde_json::json!(30));
-        assert_eq!(count("SELECT COUNT(*) FROM orbitdata_demo.mv_daily_orders").await, serde_json::json!(6));
+        assert_eq!(
+            count("SELECT COUNT(*) FROM orbitdata_demo.customers").await,
+            serde_json::json!(30)
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM orbitdata_demo.orders").await,
+            serde_json::json!(120)
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM orbitdata_demo.v_customer_stats").await,
+            serde_json::json!(30)
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM orbitdata_demo.mv_daily_orders").await,
+            serde_json::json!(6)
+        );
 
-        let cols = list_columns(&c, &db, "orbitdata_demo.customers").await.expect("列信息失败");
+        let cols = list_columns(&c, &db, "orbitdata_demo.customers")
+            .await
+            .expect("列信息失败");
         assert_eq!(cols.len(), 9);
         assert_eq!(cols[0].key, "PRI");
         assert_eq!(cols[3].comment, "客户等级：basic / silver / gold");

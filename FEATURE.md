@@ -1,6 +1,6 @@
 # FEATURE.md — 功能清单与开发进度
 
-> 更新日期: 2026-11-19 · 版本: v0.1.13 · 新增左栏连接分类（搜索框 + 按 `driver.kind` 的类型筛选胶囊，与手动分组共存）与新建连接对话框的类型大类分组；此前新增 S3 兼容对象存储（SigV4，可直连 Cloudflare R2 / AWS S3 / MinIO 等，复用 OSS 对象工作区）；此前新增左栏表节点交互（表名左侧箭头展开 / 收起字段，双击表名预览前 100 行）与 SQLite 本地文件连接器（rusqlite / bundled，无需服务器；文件校验、表视图字段树、SELECT / PRAGMA / EXPLAIN / DDL / DML / 多语句脚本，`cargo test db::sqlite` 4 项通过，演示库与测试连接已保留，详见第 1.3 节）；此前 Milvus 连接器完成真实环境联调（HTTPS + 跳过证书校验 + 用户名密码鉴权，REST v2 全流程 5 项单测 + 端到端通过），集合右键新增「重命名集合」；此前 MongoDB 连接器（官方驱动、TLS、JSON 命令 / shell 子集、库集合字段元数据、doc 大类右键菜单，已通过真实环境联调）；六个根目录连接（OSS / ClickHouse / MySQL / Kafka / Elasticsearch / Redis）真实环境逐项回归并通过；补齐表级「索引与约束」「分区信息」、ES「集群健康」「分片 / 节点分布」；PostgreSQL 补齐跨 schema 表 / 视图 / 物化视图、列注释与完整类型、数组列展示，并修复限定名转义，新增 TLS 直连隧道以接入不支持 `SSLRequest` 协商的 TLS 终止型网关（真实环境联调通过）；修复 OSS 分页 `continuation-token` 未参与签名、ES 协议被 host 中残留 `https://` 覆盖的问题；此前右栏 SQL 编辑器调整（软换行 + 行号逐行对齐、按连接自动保存草稿、按连接归档 SQL 历史）、智能补全、OSS 对象浏览增强保持原样
+> 更新日期: 2026-12-07 · 版本: v0.3.0 · 新增 Neo4j 图数据库连接器（HTTP API / Cypher，节点标签 / 关系类型 / 属性树、图概览、预览 / 计数 / Schema、AI Cypher 语境与写操作分级确认；软件内连接测试与真实环境全流程联调通过，测试标签 / 关系与 2 节点 1 边数据已保留）；此前新增左栏连接分类（搜索框 + 按 `driver.kind` 的类型筛选胶囊，与手动分组共存）与新建连接对话框的类型大类分组；此前新增 S3 兼容对象存储（SigV4，可直连 Cloudflare R2 / AWS S3 / MinIO 等，复用 OSS 对象工作区）；此前新增左栏表节点交互（表名左侧箭头展开 / 收起字段，双击表名预览前 100 行）与 SQLite 本地文件连接器（rusqlite / bundled，无需服务器；文件校验、表视图字段树、SELECT / PRAGMA / EXPLAIN / DDL / DML / 多语句脚本，`cargo test db::sqlite` 4 项通过，演示库与测试连接已保留，详见第 1.3 节）；此前 Milvus 连接器完成真实环境联调（HTTPS + 跳过证书校验 + 用户名密码鉴权，REST v2 全流程 5 项单测 + 端到端通过），集合右键新增「重命名集合」；此前 MongoDB 连接器（官方驱动、TLS、JSON 命令 / shell 子集、库集合字段元数据、doc 大类右键菜单，已通过真实环境联调）；六个根目录连接（OSS / ClickHouse / MySQL / Kafka / Elasticsearch / Redis）真实环境逐项回归并通过；补齐表级「索引与约束」「分区信息」、ES「集群健康」「分片 / 节点分布」；PostgreSQL 补齐跨 schema 表 / 视图 / 物化视图、列注释与完整类型、数组列展示，并修复限定名转义，新增 TLS 直连隧道以接入不支持 `SSLRequest` 协商的 TLS 终止型网关（真实环境联调通过）；修复 OSS 分页 `continuation-token` 未参与签名、ES 协议被 host 中残留 `https://` 覆盖的问题；此前右栏 SQL 编辑器调整（软换行 + 行号逐行对齐、按连接自动保存草稿、按连接归档 SQL 历史）、智能补全、OSS 对象浏览增强保持原样
 
 图例: [x] 已完成 · [~] 部分完成 · [ ] 规划中
 
@@ -8,7 +8,7 @@
 
 - [x] 新建/编辑/删除数据库连接(名称、主机、端口、用户名、密码、默认库、标识颜色)
 - [x] 新建/编辑连接对话框右侧「已实现功能」面板:随左侧连接类型切换,按功能维度(如列表搜索 / 对象操作 / 预览)聚合展示该类型真实落地的能力;窄窗口下收窄并可独立滚动,原有类型列表 / 表单 / 按钮布局不变(2026-11-12)
-- [x] 具备后端连接器与创建入口:MySQL、PostgreSQL、SQL Server、ClickHouse、Redis、Elasticsearch、Milvus、Kafka、MQTT、阿里云 OSS、SQLite；Milvus 已通过真实环境联调
+- [x] 具备后端连接器与创建入口:MySQL、PostgreSQL、SQL Server、ClickHouse、InfluxDB 3、Redis、Elasticsearch、Milvus、Neo4j、Kafka、MQTT、阿里云 OSS、SQLite；Milvus 已通过真实环境联调
 - [~] 国产 / 信创:达梦 DM、人大金仓 Kingbase、南大通用 GBase、神舟通用 Oscar(信创四大)+ PolarDB、openGauss 共 6 种仅完成能力注册表,后端无连接器、创建入口未开放;MySQL / PG 协议族类型可尝试用对应已支持类型连接(未验证),详见 [DATABASES.md](./DATABASES.md) 第 3.11 节
 - [x] Elasticsearch: HTTP/HTTPS（默认 HTTPS，可勾选跳过证书校验以适配自签证书 / 证书域名不匹配）、可选 Basic Auth、连接测试、索引直挂连接、嵌套 Mapping 与 multi-fields 浏览
 - [x] 通用 TLS 选项（2026-11-12）:MySQL / PostgreSQL / SQL Server / Redis 可启用 TLS 并选择是否跳过证书校验；Elasticsearch 可切换 HTTP / HTTPS（开关显式设置时优先于 host 中残留的协议前缀）；ClickHouse / 阿里云 OSS 在 HTTPS 下可跳过证书校验，适配 IP 证书与自签证书
@@ -20,7 +20,8 @@
 - [x] PostgreSQL: `pg_database` 取库；`pg_class` 取全部用户 schema 的表 / 分区表 / 视图 / 物化视图（非当前 schema 以 `schema.table` 展示）；`pg_attribute` 取列（`format_type` 完整类型、主键、可空、`col_description` 注释）；数组列（text[] / int[] / float8[] / bool[]）按 JSON 数组展示（2026-11-13）
 - [x] Redis: SCAN 键列表(循环扫描直到游标归零,上限 1 万键)、任意命令执行
 - [x] SQL Server: `sys.databases` 取用户库(排除四个系统库)、`sys.objects` 取表 / 视图、`sys.columns` 取列(含长度 / 精度、主键、MS_Description 注释)
-- [x] SQL Server: 查询执行与方言适配(取前 N 行用 `TOP n`、执行计划用 `SET SHOWPLAN_ALL ON`、标识符按 `[name]` 转义、`schema.table` 限定名)
+- [x] SQL Server: 查询执行与方言适配(取前 N 行用 `TOP n`、执行计划用 `SET SHOWPLAN_ALL ON` 且后端自动拆分成独立批处理、标识符按 `[name]` 转义、`schema.table` 限定名、结果集编辑字符串使用 `N'...'` 保留中文)
+- [x] SQL Server 真实环境联调(2026-12-07):连接测试、库 / 表 / 字段元数据、TOP 查询与行数限制、SHOWPLAN_ALL 执行计划、decimal / varbinary / datetime2 单元格解码、中文结果集编辑提交与错误回滚全部通过；测试库 `orbitdata_test` 与表 `orbitdata_test_rows`(2 行)已保留，凭据仅通过环境变量注入
 - [x] 对象树:连接 → 数据库 → 表/视图 → 字段(含类型、主键标记、备注;备注过长自动截断显示省略号,悬停查看完整内容;MySQL / PG / SQL Server / ClickHouse 等 SQL 类驱动均返回字段备注)
 - [x] 对象树交互:连接行点击可折叠/再次展开(收起保留选中与已加载缓存)、多连接可同时展开
 - [x] 对象树表节点交互(2026-11-19):表名左侧箭头按钮展开 / 收起字段;双击表名预览前 100 行(SQL 类驱动,与右键「预览前 100 行」共用 `previewTableRows`)
@@ -32,7 +33,7 @@
 - [x] 库级菜单(MySQL / PG):新建数据库…、新建表…(表设计窗口配置字段/主键/自增并预览 DDL,创建后刷新树)、删除库(DROP DATABASE,手输库名二次确认,成功后刷新树)
 - [x] 库级菜单(Redis):新建键…(窗口输入字符串值及可选 TTL,仅不存在时创建并刷新键列表)、清空当前逻辑库(SELECT + FLUSHDB,手输库号二次确认)
 - [~] Valkey / Dragonfly 等注册类型尚无后端连接器,创建入口暂不开放
-- [~] 其余大类(向量 / 检索 / 时序 / 图)的新建与删除条目:Milvus 已接入数据库 / 集合创建与删除；ES 已有只读连接器，其他类型尚未实现的条目保持「规划中」灰显
+- [~] 其余大类(向量 / 检索 / 时序 / 图)的新建与删除条目:Milvus 已接入数据库 / 集合创建与删除；Neo4j 已接入图概览 / 属性预览与 Cypher 写入，但新建标签 / 子图可视化仍未实现；ES 已有只读连接器，其他类型尚未实现的条目保持「规划中」灰显
 - [x] 表级菜单(MySQL / PG / SQL Server):预览前 100 行、查看结构、SELECT 模板、执行计划(SQL Server 用 SHOWPLAN_ALL)、行计数、复制表名(SQL 按方言生成)
 - [x] MySQL 表/视图右键独立「查看 DDL」:使用 SHOW CREATE TABLE / VIEW，完整展示多行定义
 - [x] 表级菜单(Redis 键):查看值(按 TYPE 展开成表格:string 单值、hash 字段/值、list 序号/值、set 成员、zset 成员/分值、stream ID/字段,表头附类型与 TTL;HSCAN/SSCAN/ZSCAN 循环取数,上限 500 项)、查看 TTL、设置过期、重命名键、持久化、删除键
@@ -78,6 +79,17 @@
 - [x] 功能点验证通过（`cargo test db::sqlite` 4 项：文件校验与异常路径、表视图与列元数据、SELECT / LIMIT / NULL / PRAGMA / EXPLAIN、DDL / DML / 多语句脚本与错误处理）；演示库 `samples/orbitdata_demo.db`（2 表 1 视图 1 索引，3 用户 3 笔记）与连接「SQLite(本地测试)」已保留在应用配置目录
 - [~] 结果集单元格编辑提交（`editRows`）与新建表设计器未对 SQLite 开放，保持能力位关闭
 
+## 1.4 Neo4j 图数据库（2026-12-07，v0.3.0）
+
+- [x] HTTP API 接入(`http://host:7474` / HTTPS 7473，可选跳过证书校验)、Basic Auth、默认数据库(留空为 `neo4j`)、连接测试与统一配置持久化 / Git 同步
+- [x] 对象树:数据库(`SHOW DATABASES`)→ 节点标签(`db.labels`) / 关系类型(`db.relationshipTypes`)→ 属性；属性来自 `db.schema.nodeTypeProperties` / `relationshipTypeProperties`，不可用时回退 `db.propertyKeys`
+- [x] Cypher 控制台:单条语句、节点 / 关系 / 路径 / 数组折叠为可读 JSON、大整数保护、行数上限 1000、Cypher 错误码与 HTTP 状态统一提示
+- [x] 右键菜单按 `kind: graph` + `caps` 落地:连接级控制台、库级「图概览」(节点 / 边数量与标签 / 关系分布)、节点 / 关系级预览、属性 Schema、数量统计与复制标签名；双击节点 / 关系直接预览
+- [x] AI 语境:注入 Cypher 命令类型与当前库 / 标签，Agent 侧按只读 / 写入 / 危险三级分类；`MATCH ... WHERE {...} DELETE` 需确认，无条件 `DELETE` / `DROP` 二次确认
+- [x] 单测覆盖:URL / 端点生成、响应元数据解析、节点与关系单元格折叠、大整数保护、Cypher 命令分级；`cargo test db::neo4j` 5 项、`cargo test ai::tests` 1 项通过
+- [x] 真实环境联调通过（2026-12-07）：软件内点击连接测试显示「已连接」，Cypher 写入与计数查询在界面返回 `nodes=2 / relationships=1`；`cargo test db::neo4j::tests::live_full_feature_flow -- --nocapture` 通过。测试标签 `OrbitDataTest`、关系 `ORBIT_DEMO` 与 2 节点 1 边数据已保留（凭据仅环境变量注入 `ORBIT_NEO4J_TEST_*`，不写入仓库）
+- [ ] 子图可视化、新建标签 / 边类型、删除标签下全部数据与 Cypher 自动格式化保持规划中
+
 ## 2. AI 对话(核心)
 
 - [x] 对话为主驱动的交互模式(多对话标签页)
@@ -98,6 +110,7 @@
 - [x] 历史会话面板位于右侧，条目右端带删除按钮、右键支持重命名 / 置顶 / 删除，面板顶部提供「全部清空」（同时清空历史 SQL，保留空白新对话）
 - [x] 中栏多子面板布局：标签页可拖拽到子面板的上 / 下 / 左 / 右 / 中间分屏（支持多级嵌套），分隔条拖动调整比例
 - [x] SQL 命令与 Agent 对话共用一个输入框，底部切换「SQL 命令 / Agent 模式」；SQL 模式保留关键字 / 库表列自动补全（⌘空格 手动触发、方向键选择、Enter/Tab 采纳），⌘/Ctrl+Enter 执行，查询结果以与对话同级的标签页打开而非新起一列
+- [x] 无命令能力的连接（Kafka、MQTT、对象存储等既无 SQL 也无命令行）在会话中禁用「SQL 命令」模式，只保留 Agent 模式，并提示原因
 - [x] 单气泡展示生成回复、用户消息复制与清空当前会话
 - [x] 会话首问自动命名、历史及当前标签右键置顶 / 重命名 / 删除；顶部图标操作；双击对话标签可重命名（重命名后不再被首问覆盖）
 - [ ] 对话中引用表/字段(右键发送上下文)
@@ -159,6 +172,7 @@
 - [x] 前端轻依赖(React + Zustand + lucide-react,无重型 UI 库)
 - [x] 前端产物 gzip 约 60 KB
 - [x] 应用图标正式设计(圆角轨道与数据库主题，适配桌面及移动端)
+- [x] 设置弹窗（2026-12-08）：独立弹窗承载「关于与更新 / AI 模型 / MCP 服务 / Git 同步」分栏，左侧菜单切换、窄屏横向排列，切换栏目回到顶部；点击空白遮罩 / Esc / 关闭按钮均可退出，未保存的 Git 同步配置退出前二次确认；未配置模型时可直达「AI 模型」栏目
 - [x] 自动更新(tauri-plugin-updater)：启动时并行检查 GitHub Releases 与 Cloudflare R2 的 `latest.json`（总限时 5 秒，取版本较高者；单源可用时用单源，均不可用提示网络超时），发现新版本右下角提示，确认后下载、校验签名、安装并重启
 - [x] 打 tag 自动发布(GitHub Actions `v*`)：构建 macOS / Windows 安装包并上传 Release，同时生成更新所需的签名产物，并把安装包与 `latest.json` 同步到 R2 的 `orbit-data/` 前缀
 - [ ] 多语言(i18n)
@@ -224,7 +238,15 @@
 - [x] 连接配置：Endpoint、端口、https / http、Region、Path Style（MinIO / 自建建议开启）、Access Key ID / Secret、默认 Bucket、可选 Session Token、HTTPS 跳过证书校验
 - [x] 复用 `StorageWorkspace`：Bucket 切换、前缀搜索、时间区间筛选、名称 / 时间排序、分页、对象详情、图片 / 文本预览、上传下载删除、临时下载地址
 - [x] `oss_request` / `oss_transfer` 命令按 `db_type` 分发到 `db::s3`，未新增命令
-- [ ] 分片上传 / 断点续传、Bucket 管理、对象复制 / 移动（与 OSS 的限制一致）
+- [ ] 分片上传 / 断点续传、对象复制 / 移动（与 OSS 的限制一致）
+
+### 10.2 RustFS（v0.3.0，2026-12-08）
+
+- [x] 新增 `rustfs` 类型：Rust 实现的自建 S3 兼容对象存储，复用 S3 SigV4 签名与对象工作区；默认 http + path-style + 9000 端口，Region 默认 `us-east-1`
+- [x] `db.rs` 分发、`oss_request` / `oss_transfer`、MCP 类型与默认端口、连接对话框、驱动注册表、对象存储右键菜单全部接入 `rustfs`
+- [x] 补齐 Bucket 核心管理：新建 Bucket（非 us-east-1 区域自动附带 LocationConstraint）、删除 Bucket（非空时提示先清空对象），对象工作区与右键菜单均可操作
+- [x] 完整性测试：真实 RustFS 实例 `180.184.172.234:9010` 端到端通过 ListBuckets / CreateBucket / HeadBucket / UploadFile / HeadObject / ListObjectsV2 / GetObject / PresignUrl / DownloadFile；测试连接与测试 Bucket / 对象已保留
+- [x] 单元测试：对象 Key 编码、Canonical Query 排序、RustFS path-style / S3 virtual-host 地址生成；真实实例测试通过 `RUSTFS_*` 环境变量按需运行
 
 ## 11. ClickHouse（v0.1.7，2026-11-10）
 
@@ -246,6 +268,26 @@
 - [x] 真实环境联调（ClickHouse 26.8.36.3，HTTP 8123）：连接测试、数据库 / 表 / 字段元数据、复杂类型查询、建表 / 写入 / 查询 / 删除均通过（2026-11-10）；界面层操作（右键菜单、建表窗口、AI 一键运行）沿用现有 SQL 类型通用逻辑，未单独回归
 - [ ] 原生 TCP 9000、集群 / 分片拓扑、分区可视化、物化视图与字典管理、导入导出
 
+## 12. InfluxDB 3（2026-12-08）
+
+- [x] 新增连接类型 `influxdb3`（展示分类 `ts`，菜单复用 SQL 骨架）：HTTP SQL（DataFusion，默认端口 8181）、`apiv3_` Token 认证、HTTP / HTTPS 与跳过证书校验
+- [x] 后端 `src-tauri/src/db/influxdb3.rs`：`/api/v3/query_sql` 执行 SQL、`/api/v3/write_lp` 写入 Line Protocol、`/api/v3/configure/database` 列出数据库；对象数组结果解析，`time` 置首列，超出 JS 安全整数的数字转字符串
+- [x] 对象树：数据库 → `information_schema.tables`（iox schema）→ 字段与类型；列角色（time / tag / field）取自 `system.influxdb_schema`，time 标记为 PK
+- [x] SQL 执行：SELECT / SHOW / EXPLAIN 只读查询，预览前 100 行、行计数、SELECT / WHERE 模板、执行计划；HTTP 401 提示检查 `apiv3_` Token
+- [x] 写入：编辑器「写入」按钮按 Line Protocol 提交，支持 ns / us / ms / s / auto 精度；空行与 `#` 注释忽略，失败时展示服务端逐行错误；写入新 Measurement 时刷新左栏列表
+- [x] 真实环境联调（InfluxDB 3 Core 3.12.3）：连接测试、数据库 / Measurement / 字段元数据、SELECT / EXPLAIN、Line Protocol 写入与错误提示通过；测试连接与 `orbit_test`（sensor / energy / lp_probe）数据已保留（2026-12-08）
+- [ ] 保留策略 / 降采样与 InfluxQL 控制台
+
+## 13. Prometheus（2026-12-08）
+
+- [x] 新增连接类型 `prometheus`（`ts` 大类，前端注册表已有图标与菜单骨架）：HTTP API 默认端口 9090，HTTP / HTTPS、跳过证书校验；用户名 + 密码走 Basic Auth，仅填密码时作为 Bearer Token
+- [x] 后端 `src-tauri/src/db/prometheus.rs`：`/-/ready` 连接测试（`/api/v1/status/buildinfo` 补充版本号）、`/api/v1/label/__name__/values` 列出指标、`/api/v1/labels?match[]=` 列出指标标签（旧版本回退 `/api/v1/series`）、`/api/v1/query` 执行 PromQL
+- [x] 对象树：无库层，指标直挂连接 → 标签（`__name__` 标记为 PK）；左栏双击指标执行同名 PromQL，右键「最近数据预览」
+- [x] PromQL 控制台：只读查询，支持 vector / matrix / scalar / string 结果；标签展开为列并固定 `__name__` 在首列，matrix 逐样本展开，`time` 转 ISO 8601 UTC，值转数字（`NaN` / `±Inf` 保留文本）；返回行数受 `limit` 限制
+- [x] 连接对话框增加 Prometheus 类型、HTTP(S) 与认证说明；`queryLanguage: "promql"` 驱动 AI 上下文与代码块「运行」按钮
+- [x] AI / MCP：Agent 提示词使用 PromQL、禁止生成 SQL；PromQL 只读直接执行；MCP `run_query` 默认端口 9090，只读模式放行 PromQL
+- [ ] 时间范围 / 步长（range query）参数、告警 / 规则 / Targets 浏览、指标元数据（type / help）、多租户 Header
+
 ## 已知限制
 
 1. PostgreSQL 对象树为「数据库 → 表 / 视图 / 物化视图」两级，未提供独立 schema 分组节点；非当前 schema 的对象以 `schema.table` 平铺展示（普通表名含 `.` 时会被当作限定名）
@@ -266,3 +308,5 @@
 16. OSS 上传 / 下载只有「进行中 / 完成 / 失败」状态，没有百分比进度与取消；临时下载地址在有效期内对任何持有者公开，请勿传播，且不会写入日志
 17. OSS 在线预览仅覆盖常见图片与文本类型，文本最多读取 512 KB；文档、压缩包、音视频等需下载后查看，预览内容不落盘、不写日志
 18. ClickHouse 仅支持 HTTP 接口（默认 8123，HTTPS 8443），不支持原生 TCP 9000；一次只执行一条语句，结果集上限 500 行，查询超时 60 秒；物化视图 / 字典仅做只读浏览，分区与集群拓扑未实现。已在 ClickHouse 26.8 上完成真实环境联调
+19. InfluxDB 3 的 SQL 接口只读（SELECT / SHOW / EXPLAIN / WITH），Core 不开放 SQL DDL / DML；写入通过编辑器「写入」按钮提交 Line Protocol，需自行填写正确的 measurement / tag / field 语法与时间戳精度。Token 必须由服务端生成且以 `apiv3_` 开头，无法自定义成任意密码；查询前需在工具栏或默认数据库中指定 database，结果列不含 `time` 时按返回的字母序展示
+20. Prometheus 仅支持即时查询（`/api/v1/query`），暂不支持时间范围 / 步长参数、告警 / 规则 / Targets 浏览与指标元数据；PromQL 只读，Prometheus HTTP API 本身不提供写入 / 删除。主机只接受主机名或 `http(s)://主机`，不支持反向代理子路径；matrix 结果按样本展开并受返回行数上限约束

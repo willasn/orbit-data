@@ -7,6 +7,7 @@ import type {
   ColumnInfo,
   Connection,
   KafkaRequest,
+  McpStatus,
   ModelConfig,
   MqttPage,
   QueryResult,
@@ -83,6 +84,9 @@ export const api = {
   /** 按主键批量提交结果集修改，返回影响行数 */
   updateRows: (conn: Connection, database: string, table: string, rows: RowUpdate[]) =>
     invoke<number>("update_rows", { conn, database, table, rows }),
+  /** InfluxDB 3：按 Line Protocol 写入，返回提交的数据行数 */
+  influxdb3Write: (conn: Connection, database: string, lines: string, precision = "ns") =>
+    invoke<number>("influxdb3_write", { conn, database, lines, precision }),
   redisCommand: (conn: Connection, args: string[]) =>
     invoke<string>("redis_command", { conn, args }),
   redisKeyView: (conn: Connection, key: string) =>
@@ -111,6 +115,18 @@ export const api = {
   /** 单键同步；resolution 为空时遇到冲突返回 needs_choice */
   syncNow: (resolution?: "remote" | "local") =>
     invoke<SyncOutcome>("sync_now", { resolution: resolution ?? null }),
+
+  /** MCP 服务状态（包含实际监听端口与 Token） */
+  mcpStatus: () => invoke<McpStatus>("mcp_status"),
+  /** 启动 MCP 服务；端口被占用时自动轮换 */
+  mcpStart: () => invoke<McpStatus>("mcp_start"),
+  /** 停止 MCP 服务 */
+  mcpStop: () => invoke<McpStatus>("mcp_stop"),
+  /** 修改端口 / 只读模式；端口变化且运行中会重启服务 */
+  mcpUpdateSettings: (port?: number, readOnly?: boolean) =>
+    invoke<McpStatus>("mcp_update_settings", { port: port ?? null, readOnly: readOnly ?? null }),
+  /** 一键更换访问 Token */
+  mcpRegenerateToken: () => invoke<McpStatus>("mcp_regenerate_token"),
 
   /** 检查是否有新版本(只查询,不下载) */
   updateCheck: () => invoke<UpdateInfo>("update_check"),

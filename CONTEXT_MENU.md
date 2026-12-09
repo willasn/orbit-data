@@ -1,6 +1,6 @@
 # 右键菜单分类方案（连接级统一 + 下层按大类）
 
-> 状态：**框架已实现，条目分批落地；第八大类 `messaging` 与 Kafka 工作区已实现，真实集群联调待验证；第九大类 `storage` 与阿里云 OSS 工作区已实现；`sql` 大类已实现 SQL Server 与 ClickHouse（HTTP 连接器 + 建库 / 建表设计器，真实环境联调待验证）**（2026-11-10）。本文包含设计约定，各类型完成状态与验证结果以 `FEATURE.md` 为准；新增条目后同步该文件。
+> 状态：**框架已实现，条目分批落地；第八大类 `messaging` 与 Kafka 工作区已实现，真实集群联调待验证；第九大类 `storage` 与阿里云 OSS 工作区已实现；`sql` 大类已实现 SQL Server 与 ClickHouse（HTTP 连接器 + 建库 / 建表设计器，真实环境联调待验证）；`graph` 大类 Neo4j 已实现 HTTP API / Cypher 控制台、对象树与预览 / 统计 / 属性 Schema（2026-12-07）**（2026-11-10）。本文包含设计约定，各类型完成状态与验证结果以 `FEATURE.md` 为准；新增条目后同步该文件。
 > 目标：覆盖 30+ 种常见数据库（含 6 种国产 / 信创登记类型）；新增一种类型时，若大类已存在则**菜单零改动**。
 
 ## 实现状态
@@ -22,7 +22,8 @@
 | Elasticsearch：索引直挂连接、Mapping 字段、预览文档、Mapping/Settings、计数、DSL 控制台 | 已实现（2026-10-08） | 复用 `run_query`，能力位驱动，无库级节点；集群健康可在控制台查询 |
 | vector：Milvus 数据库 / Collection 核心操作（含集合重命名） | 已实现，真实环境联调通过（2026-11-16） | REST v2 接入；菜单按 `kind: vector` + `caps.console` / `write` 等能力位启用，集合浏览、Schema / 统计 / 索引、加载释放、重命名与读写模板复用控制台 |
 | doc：MongoDB 库级 / 集合级菜单 | 已实现（2026-11-13，含真实环境联调） | 驱动 `src-tauri/src/db/mongodb.rs`；菜单按 `kind: doc` + `caps.aggregate` / `sample` 等能力位启用，聚合模板、新建 / 删除集合、预览文档、索引、计数、集合统计、重命名、清空 |
-| search / ts / graph 及其他 vector 类型的新建 / 删除条目 | 未实现 | ES 已有只读连接器，其他类型未落地菜单保持「规划中」灰显 |
+| graph：Neo4j 库级 / 标签级菜单 | 已实现（2026-12-07，真实环境联调通过） | 驱动 `src-tauri/src/db/neo4j.rs`；菜单按 `kind: graph` + `caps.console` / `stats` / `columns` 启用，图概览、节点 / 关系预览、属性 Schema、统计与复制标签名 |
+| search / ts / graph 及其他 vector 类型的新建 / 删除条目 | 未实现 | ES 已有只读连接器，Neo4j 已实现图查询核心但新建标签 / 子图可视化仍在规划；其他类型未落地菜单保持「规划中」灰显 |
 | Redis：查看值（按 TYPE 展开为表格，5.2 条目）、TTL、设置过期、重命名键、持久化、删除键、刷新键列表、DBSIZE | 已实现 | 查看值走 `redis_key_view`（HSCAN / SSCAN / ZSCAN 循环 + LRANGE / XRANGE，上限 500 项），其余走 `redis_command` |
 | 标注「规划中」的条目 | 未实现 | 菜单灰显 + 「规划中」标签 |
 | Rust `db_capabilities` 命令（后端作为能力事实来源） | 未实现 | 前端注册表先行；待新增驱动时再迁移 |

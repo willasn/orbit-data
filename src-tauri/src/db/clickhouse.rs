@@ -209,7 +209,12 @@ fn parse_json(body: &str) -> Option<ParsedResult> {
         .collect();
     let types: Vec<String> = meta
         .iter()
-        .map(|m| m.get("type").and_then(Value::as_str).unwrap_or("").to_owned())
+        .map(|m| {
+            m.get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        })
         .collect();
     let rows = value
         .get("data")
@@ -252,7 +257,13 @@ pub async fn test(c: &Connection) -> Result<String, String> {
 }
 
 pub async fn list_databases(c: &Connection) -> Result<Vec<String>, String> {
-    let rows = fetch_rows(c, "", "SELECT name FROM system.databases ORDER BY name", &[]).await?;
+    let rows = fetch_rows(
+        c,
+        "",
+        "SELECT name FROM system.databases ORDER BY name",
+        &[],
+    )
+    .await?;
     Ok(rows
         .iter()
         .filter_map(|row| row.first())
@@ -331,7 +342,9 @@ pub async fn list_columns(
                 comment: if default_expression.is_empty() {
                     comment
                 } else {
-                    format!("{comment} 默认值: {default_expression}").trim().to_string()
+                    format!("{comment} 默认值: {default_expression}")
+                        .trim()
+                        .to_string()
                 },
             })
         })
@@ -378,7 +391,11 @@ pub async fn query(
     let db = effective_db(c, database);
     let started = Instant::now();
     let body = request(c, &db, sql, &[], QUERY_TIMEOUT).await?;
-    Ok(query_result(&body, limit, started.elapsed().as_millis() as u64))
+    Ok(query_result(
+        &body,
+        limit,
+        started.elapsed().as_millis() as u64,
+    ))
 }
 
 /// 结果集修改：ClickHouse 无 UPDATE，按主键生成 ALTER TABLE ... UPDATE 变更（同步等待 mutation 完成）
@@ -400,7 +417,8 @@ pub async fn update_rows(
                 "UPDATE",
                 row,
                 super::Quote::Backtick,
-                true
+                true,
+                false
             )?
         );
         request(c, "", &sql, &[], QUERY_TIMEOUT).await?;
@@ -484,14 +502,19 @@ mod tests {
     /// 临时联调：仅当设置了 CK_TEST_HOST 环境变量时执行，凭据只从环境变量读取
     #[tokio::test]
     async fn live_smoke() {
-        let Ok(host) = std::env::var("CK_TEST_HOST") else { return };
+        let Ok(host) = std::env::var("CK_TEST_HOST") else {
+            return;
+        };
         if host.is_empty() {
             return;
         }
         let c = Connection {
             db_type: "clickhouse".into(),
             host,
-            port: std::env::var("CK_TEST_PORT").unwrap_or_default().parse().unwrap_or(8123),
+            port: std::env::var("CK_TEST_PORT")
+                .unwrap_or_default()
+                .parse()
+                .unwrap_or(8123),
             username: std::env::var("CK_TEST_USER").unwrap_or_default(),
             password: std::env::var("CK_TEST_PASS").unwrap_or_default(),
             database: "default".into(),
@@ -547,12 +570,22 @@ mod tests {
         )
         .await
         .unwrap();
-        query(&c, "default", "INSERT INTO default.orbit_smoke VALUES (1, 'a')", 500)
-            .await
-            .unwrap();
-        let rows = query(&c, "default", "SELECT * FROM default.orbit_smoke ORDER BY id", 500)
-            .await
-            .unwrap();
+        query(
+            &c,
+            "default",
+            "INSERT INTO default.orbit_smoke VALUES (1, 'a')",
+            500,
+        )
+        .await
+        .unwrap();
+        let rows = query(
+            &c,
+            "default",
+            "SELECT * FROM default.orbit_smoke ORDER BY id",
+            500,
+        )
+        .await
+        .unwrap();
         println!("smoke table rows: {:?}", rows.rows);
         query(&c, "default", "DROP TABLE default.orbit_smoke", 500)
             .await

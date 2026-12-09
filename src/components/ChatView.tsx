@@ -70,8 +70,14 @@ export function ChatView({ sessionId }: { sessionId: string }) {
     ?? models[0];
   const databases = tree?.databases ?? [];
   const tables = tree && (!driver?.caps.databases || (tree.selectedDb && tree.tablesDb === tree.selectedDb)) ? tree.tables ?? [] : [];
+  /**
+   * 该连接是否支持命令执行：关系型走 SQL，Redis / MongoDB / ES / Cypher 等走命令行；
+   * Kafka、MQTT、对象存储等既无 SQL 也无命令行，会话中禁用「SQL 命令」模式。
+   * 未选择连接时不禁用（便于先写草稿）。
+   */
+  const sqlUnavailable = !!driver && !driver.caps.sql && !driver.caps.console;
   /** 输入区模式：SQL 命令直接执行，Agent 模式交给 AI 规划 */
-  const sqlMode = chatInputMode === "sql";
+  const sqlMode = chatInputMode === "sql" && !sqlUnavailable;
   const {
     completion, requestCompletion, acceptCompletion, handleCompletionKey, highlight, closeCompletion,
   } = useSqlCompletion({
@@ -237,8 +243,11 @@ export function ChatView({ sessionId }: { sessionId: string }) {
               <button
                 type="button"
                 className={sqlMode ? "active" : ""}
-                title="直接执行 SQL / Redis 命令"
+                title={sqlUnavailable
+                  ? `${driver?.label ?? "该连接类型"} 不支持 SQL 命令，请使用 Agent 模式`
+                  : "直接执行 SQL / Redis 命令"}
                 onClick={() => setChatInputMode("sql")}
+                disabled={sqlUnavailable}
               >
                 <Code2 size={12} /> SQL 命令
               </button>
@@ -251,6 +260,9 @@ export function ChatView({ sessionId }: { sessionId: string }) {
                 <Sparkles size={12} /> Agent 模式
               </button>
             </div>
+            {sqlUnavailable && (
+              <span className="chat-mode-hint">该连接不支持 SQL 命令，已切换为 Agent 模式</span>
+            )}
             {sqlMode && conn && (
               <span
                 className="chat-mode-hint"
@@ -306,7 +318,7 @@ function AgentStepCard({ msg, sessionId, index }: { msg: ChatMessage; sessionId:
   const openResult = useStore((s) => s.openResult);
   const [copied, setCopied] = useState(false);
   const status = msg.status ?? "done";
-  const kindLabel = msg.commandKind === "redis" ? "Redis" : msg.commandKind === "elasticsearch" ? "Elasticsearch" : msg.commandKind === "milvus" ? "Milvus" : msg.commandKind === "mongodb" ? "MongoDB" : "SQL";
+  const kindLabel = msg.commandKind === "redis" ? "Redis" : msg.commandKind === "elasticsearch" ? "Elasticsearch" : msg.commandKind === "milvus" ? "Milvus" : msg.commandKind === "mongodb" ? "MongoDB" : msg.commandKind === "cypher" ? "Cypher" : "SQL";
   const statusText: Record<string, string> = {
     thinking: "思考中",
     pending: "等待确认",

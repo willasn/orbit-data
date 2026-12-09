@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use futures_util::TryStreamExt;
 use mongodb::bson::{
-    doc, oid::ObjectId, spec::BinarySubtype, Binary, Bson, DateTime, Decimal128, Document,
-    Regex, Timestamp,
+    doc, oid::ObjectId, spec::BinarySubtype, Binary, Bson, DateTime, Decimal128, Document, Regex,
+    Timestamp,
 };
 use mongodb::options::{ClientOptions, Credential, ServerAddress, TlsOptions};
 use mongodb::results::CollectionType;
@@ -103,7 +103,11 @@ pub async fn test(c: &Connection) -> Result<String, String> {
         "{version} · {}:{}（{}）",
         c.host.trim(),
         if c.port == 0 { 27017 } else { c.port },
-        if c.tls.unwrap_or(false) { "TLS" } else { "明文" }
+        if c.tls.unwrap_or(false) {
+            "TLS"
+        } else {
+            "明文"
+        }
     ))
 }
 
@@ -114,7 +118,12 @@ pub async fn list_databases(c: &Connection) -> Result<Vec<String>, String> {
         .await
         .map_err(|e| format!("获取数据库列表失败: {e}"))?;
     // admin / config / local 属于系统库，排在最后，避免干扰日常浏览
-    names.sort_by_key(|n| (matches!(n.as_str(), "admin" | "config" | "local"), n.clone()));
+    names.sort_by_key(|n| {
+        (
+            matches!(n.as_str(), "admin" | "config" | "local"),
+            n.clone(),
+        )
+    });
     Ok(names)
 }
 
@@ -217,7 +226,11 @@ pub async fn list_columns(
             let column_type = types.join(" | ");
             let nullable = stat.present < total || stat.nullish > 0;
             ColumnInfo {
-                key: if name == "_id" { "PRI".into() } else { String::new() },
+                key: if name == "_id" {
+                    "PRI".into()
+                } else {
+                    String::new()
+                },
                 comment: if total == 0 {
                     "集合为空，暂无采样".to_string()
                 } else {
@@ -338,7 +351,11 @@ fn extended_json(map: &serde_json::Map<String, Value>) -> Option<Result<Bson, St
         "$oid" => Some(
             as_str()
                 .ok_or_else(|| "ObjectId 需要字符串".to_string())
-                .and_then(|s| ObjectId::parse_str(&s).map(Bson::ObjectId).map_err(|e| format!("ObjectId 无效: {e}"))),
+                .and_then(|s| {
+                    ObjectId::parse_str(&s)
+                        .map(Bson::ObjectId)
+                        .map_err(|e| format!("ObjectId 无效: {e}"))
+                }),
         ),
         "$date" => Some(match value {
             Value::String(s) => DateTime::parse_rfc3339_str(s)
@@ -391,15 +408,12 @@ fn extended_json(map: &serde_json::Map<String, Value>) -> Option<Result<Bson, St
                 .unwrap_or_else(|| Err("$uuid 格式无效".into())),
         ),
         "$timestamp" => {
-            let t = value
-                .get("t")
-                .and_then(|v| v.as_i64())
-                .unwrap_or_default() as u32;
-            let i = value
-                .get("i")
-                .and_then(|v| v.as_i64())
-                .unwrap_or_default() as u32;
-            Some(Ok(Bson::Timestamp(Timestamp { time: t, increment: i })))
+            let t = value.get("t").and_then(|v| v.as_i64()).unwrap_or_default() as u32;
+            let i = value.get("i").and_then(|v| v.as_i64()).unwrap_or_default() as u32;
+            Some(Ok(Bson::Timestamp(Timestamp {
+                time: t,
+                increment: i,
+            })))
         }
         "$regularExpression" => {
             let pattern = value
@@ -412,10 +426,7 @@ fn extended_json(map: &serde_json::Map<String, Value>) -> Option<Result<Bson, St
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
-            Some(Ok(Bson::RegularExpression(Regex {
-                pattern,
-                options,
-            })))
+            Some(Ok(Bson::RegularExpression(Regex { pattern, options })))
         }
         _ => None,
     }
@@ -620,7 +631,9 @@ fn shell_command(text: &str, database: &str) -> Result<Document, String> {
     if head == "getCollection" {
         // db.getCollection("name").find(...) 兼容写法
         if let Some((_, args)) = parse_call(tail) {
-            if let Some(Value::String(name)) = args.first().map(|a| parse_json_value(a)).transpose()? {
+            if let Some(Value::String(name)) =
+                args.first().map(|a| parse_json_value(a)).transpose()?
+            {
                 let inner = tail[call_len(tail)..].trim().trim_start_matches('.');
                 return collection_command(&name, inner, database);
             }
@@ -632,15 +645,13 @@ fn shell_command(text: &str, database: &str) -> Result<Document, String> {
 }
 
 fn collection_command(collection: &str, tail: &str, database: &str) -> Result<Document, String> {
-    let (method, args) = parse_call(tail)
-        .ok_or_else(|| format!("无法解析集合方法: db.{collection}.{tail}"))?;
+    let (method, args) =
+        parse_call(tail).ok_or_else(|| format!("无法解析集合方法: db.{collection}.{tail}"))?;
     let chain = parse_chain(&tail[call_len(tail)..]);
 
     let mut find_extra = Document::new();
     for (name, args) in &chain {
-        let arg = args
-            .first()
-            .ok_or_else(|| format!("{name}() 缺少参数"))?;
+        let arg = args.first().ok_or_else(|| format!("{name}() 缺少参数"))?;
         match name.as_str() {
             "limit" => {
                 let n = parse_json_value(arg)?
@@ -822,8 +833,7 @@ fn cell(v: &Bson) -> Value {
         Bson::RegularExpression(r) => json!(format!("/{}/{}", r.pattern, r.options)),
         Bson::JavaScriptCode(code) => json!(code),
         Bson::Symbol(s) => json!(s),
-        other => serde_json::to_value(other)
-            .unwrap_or_else(|_| json!(format!("{other:?}"))),
+        other => serde_json::to_value(other).unwrap_or_else(|_| json!(format!("{other:?}"))),
     }
 }
 
@@ -886,13 +896,11 @@ async fn run_command_docs(
 
     while cursor_id != 0 && docs.len() < limit && !collection.is_empty() {
         let more = db
-            .run_command(
-                doc! {
-                    "getMore": cursor_id,
-                    "collection": collection.clone(),
-                    "batchSize": 200i64,
-                },
-            )
+            .run_command(doc! {
+                "getMore": cursor_id,
+                "collection": collection.clone(),
+                "batchSize": 200i64,
+            })
             .await
             .map_err(|e| format!("读取后续结果失败: {e}"))?;
         let Some(cursor) = more.get_document("cursor").ok() else {
@@ -958,7 +966,11 @@ mod tests {
             username: std::env::var("MONGO_TEST_USER").unwrap_or_default(),
             password: std::env::var("MONGO_TEST_PASSWORD").unwrap_or_default(),
             database: std::env::var("MONGO_TEST_DATABASE").unwrap_or_else(|_| "admin".into()),
-            tls: Some(std::env::var("MONGO_TEST_TLS").map(|v| v == "1").unwrap_or(false)),
+            tls: Some(
+                std::env::var("MONGO_TEST_TLS")
+                    .map(|v| v == "1")
+                    .unwrap_or(false),
+            ),
             tls_skip_verify: std::env::var("MONGO_TEST_TLS_SKIP_VERIFY")
                 .map(|v| v == "1")
                 .unwrap_or(false),
@@ -1003,14 +1015,19 @@ mod tests {
         assert!(parse_command("db.dropDatabase()", "test")
             .unwrap()
             .contains_key("dropDatabase"));
-        assert!(parse_command("db.users.aggregate([{\"$match\": {}}])", "test")
-            .unwrap()
-            .contains_key("cursor"));
+        assert!(
+            parse_command("db.users.aggregate([{\"$match\": {}}])", "test")
+                .unwrap()
+                .contains_key("cursor")
+        );
     }
 
     #[test]
     fn converts_bson_cells() {
-        assert_eq!(cell(&Bson::ObjectId(ObjectId::from_bytes([0; 12]))), json!("000000000000000000000000"));
+        assert_eq!(
+            cell(&Bson::ObjectId(ObjectId::from_bytes([0; 12]))),
+            json!("000000000000000000000000")
+        );
         assert_eq!(cell(&Bson::Int64(7)), json!(7));
         assert_eq!(cell(&Bson::Null), Value::Null);
     }
@@ -1027,7 +1044,8 @@ mod tests {
         let dbs = list_databases(&c).await.expect("库列表失败");
         assert!(!dbs.is_empty());
 
-        let db_name = std::env::var("MONGO_TEST_DATABASE").unwrap_or_else(|_| "orbitdata_test".into());
+        let db_name =
+            std::env::var("MONGO_TEST_DATABASE").unwrap_or_else(|_| "orbitdata_test".into());
         let coll = "orbitdata_test";
         query(&c, &db_name, &format!("db.{coll}.drop()"), 10)
             .await
@@ -1046,7 +1064,9 @@ mod tests {
         let found = query(
             &c,
             &db_name,
-            &format!("db.{coll}.find({{\"score\": {{\"$gte\": 1}}}}).sort({{\"score\": 1}}).limit(10)"),
+            &format!(
+                "db.{coll}.find({{\"score\": {{\"$gte\": 1}}}}).sort({{\"score\": 1}}).limit(10)"
+            ),
             10,
         )
         .await
@@ -1072,7 +1092,9 @@ mod tests {
         let tables = list_tables(&c, &db_name).await.expect("集合列表失败");
         assert!(tables.iter().any(|t| t.name == coll));
 
-        let columns = list_columns(&c, &db_name, coll).await.expect("字段采样失败");
+        let columns = list_columns(&c, &db_name, coll)
+            .await
+            .expect("字段采样失败");
         assert!(columns.iter().any(|f| f.name == "name"));
         assert!(columns.iter().any(|f| f.name == "_id" && f.key == "PRI"));
 
@@ -1112,7 +1134,9 @@ mod tests {
         let json_find = query(
             &c,
             &db_name,
-            &format!("{{\"find\":\"{json_coll}\",\"filter\":{{\"score\":{{\"$gte\":3}}}},\"limit\":5}}"),
+            &format!(
+                "{{\"find\":\"{json_coll}\",\"filter\":{{\"score\":{{\"$gte\":3}}}},\"limit\":5}}"
+            ),
             5,
         )
         .await
@@ -1220,9 +1244,14 @@ mod tests {
         query(&c, &db_name, &format!("{{\"drop\":\"{rename_dst}\"}}"), 10)
             .await
             .ok();
-        query(&c, &db_name, &format!("{{\"create\":\"{rename_src}\"}}"), 10)
-            .await
-            .expect("JSON create 失败");
+        query(
+            &c,
+            &db_name,
+            &format!("{{\"create\":\"{rename_src}\"}}"),
+            10,
+        )
+        .await
+        .expect("JSON create 失败");
         let renamed = query(
             &c,
             &db_name,
@@ -1232,7 +1261,9 @@ mod tests {
         .await
         .expect("JSON renameCollection 失败");
         assert_eq!(renamed.row_count, 1);
-        let after_rename = list_tables(&c, &db_name).await.expect("重命名后集合列表失败");
+        let after_rename = list_tables(&c, &db_name)
+            .await
+            .expect("重命名后集合列表失败");
         assert!(after_rename.iter().any(|t| t.name == rename_dst));
         query(&c, &db_name, &format!("{{\"drop\":\"{rename_dst}\"}}"), 10)
             .await
@@ -1258,7 +1289,9 @@ mod tests {
         let paged = query(
             &c,
             &db_name,
-            &format!("{{\"find\":\"{paging}\",\"filter\":{{}},\"sort\":{{\"i\":1}},\"limit\":250}}"),
+            &format!(
+                "{{\"find\":\"{paging}\",\"filter\":{{}},\"sort\":{{\"i\":1}},\"limit\":250}}"
+            ),
             250,
         )
         .await

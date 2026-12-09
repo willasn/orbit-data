@@ -10,7 +10,7 @@ import PanelResizer from "./components/PanelResizer";
 import AutoUpdateBanner from "./components/AutoUpdateBanner";
 
 export default function App() {
-  const { init, view, showLeft, leftWidth, setPaneWidth, toast, createTarget } = useStore();
+  const { init, showLeft, leftWidth, setPaneWidth, toast, createTarget, settingsOpen } = useStore();
 
   useEffect(() => {
     init().catch((e) => console.error("初始化失败", e));
@@ -18,17 +18,14 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      {view === "chat" ? (
-        <div className="app-columns">
-          <LeftPanel />
-          {showLeft && (
-            <PanelResizer side="left" width={leftWidth} onResize={(w) => setPaneWidth("left", w)} />
-          )}
-          <MainArea />
-        </div>
-      ) : (
-        <SettingsView />
-      )}
+      <div className="app-columns">
+        <LeftPanel />
+        {showLeft && (
+          <PanelResizer side="left" width={leftWidth} onResize={(w) => setPaneWidth("left", w)} />
+        )}
+        <MainArea />
+      </div>
+      {settingsOpen && <SettingsView />}
       <ConnectionDialog />
       {createTarget && <CreateObjectDialog key={`${createTarget.connId}:${createTarget.kind}:${createTarget.database ?? ""}`} />}
       <AskDialog />

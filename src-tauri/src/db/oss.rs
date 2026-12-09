@@ -76,7 +76,10 @@ impl Endpoint {
                 host = rest.trim_end_matches('/').to_string();
             }
         }
-        if !host.contains(':') && c.port != 0 && !((scheme == "https" && c.port == 443) || (scheme == "http" && c.port == 80)) {
+        if !host.contains(':')
+            && c.port != 0
+            && !((scheme == "https" && c.port == 443) || (scheme == "http" && c.port == 80))
+        {
             host = format!("{host}:{}", c.port);
         }
         if c.username.trim().is_empty() || c.password.is_empty() {
@@ -87,7 +90,11 @@ impl Endpoint {
             host,
             access_key: c.username.trim().to_string(),
             secret: c.password.clone(),
-            sts_token: c.oss.as_ref().map(|o| o.sts_token.trim().to_string()).unwrap_or_default(),
+            sts_token: c
+                .oss
+                .as_ref()
+                .map(|o| o.sts_token.trim().to_string())
+                .unwrap_or_default(),
             skip_tls_verify: c.tls_skip_verify,
         })
     }
@@ -106,7 +113,9 @@ fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -119,7 +128,9 @@ fn encode_key(key: &str) -> String {
 }
 
 fn gmt_now() -> String {
-    chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string()
+    chrono::Utc::now()
+        .format("%a, %d %b %Y %H:%M:%S GMT")
+        .to_string()
 }
 
 /// 只有 OSS 定义的子资源才参与签名；prefix / delimiter / max-keys /
@@ -130,7 +141,9 @@ const SIGNED_SUBRESOURCES: &[&str] = &["security-token", "continuation-token"];
 fn canonical_query(params: &[(String, String)], signed_only: bool) -> String {
     let mut pairs: Vec<String> = params
         .iter()
-        .filter(|(k, v)| !v.is_empty() && (!signed_only || SIGNED_SUBRESOURCES.contains(&k.as_str())))
+        .filter(|(k, v)| {
+            !v.is_empty() && (!signed_only || SIGNED_SUBRESOURCES.contains(&k.as_str()))
+        })
         .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
         .collect();
     pairs.sort();
@@ -181,7 +194,11 @@ fn client(ep: &Endpoint) -> Result<reqwest::Client, String> {
 }
 
 fn url_of(ep: &Endpoint, bucket: &str, key: &str, params: &[(String, String)]) -> String {
-    let path = if key.is_empty() { String::new() } else { encode_key(key) };
+    let path = if key.is_empty() {
+        String::new()
+    } else {
+        encode_key(key)
+    };
     let q = canonical_query(params, false);
     let base = format!("{}/{}", ep.base(bucket), path);
     if q.is_empty() {
@@ -253,7 +270,10 @@ pub async fn test(c: &Connection) -> Result<String, String> {
     let params: Vec<(String, String)> = vec![];
     let date = gmt_now();
     let resource = canonical_resource(bucket, "", &params);
-    let sig = hmac_sha1(&ep.secret, &string_to_sign("HEAD", "", &date, &ep.sts_token, &resource));
+    let sig = hmac_sha1(
+        &ep.secret,
+        &string_to_sign("HEAD", "", &date, &ep.sts_token, &resource),
+    );
     let mut req = client(&ep)?
         .head(url_of(&ep, bucket, "", &params))
         .header("Date", &date)
@@ -290,7 +310,10 @@ async fn list_buckets(ep: &Endpoint) -> Result<Vec<BucketInfo>, String> {
     let params: Vec<(String, String)> = vec![];
     let date = gmt_now();
     let resource = canonical_resource("", "", &params);
-    let sig = hmac_sha1(&ep.secret, &string_to_sign("GET", "", &date, &ep.sts_token, &resource));
+    let sig = hmac_sha1(
+        &ep.secret,
+        &string_to_sign("GET", "", &date, &ep.sts_token, &resource),
+    );
     let mut req = client(ep)?
         .get(url_of(ep, "", "", &params))
         .header("Date", &date)
@@ -299,7 +322,10 @@ async fn list_buckets(ep: &Endpoint) -> Result<Vec<BucketInfo>, String> {
         req = req.header("x-oss-security-token", &ep.sts_token);
     }
     let resp = check(req.send().await.map_err(|e| format!("网络请求失败: {e}"))?).await?;
-    let body = resp.text().await.map_err(|e| format!("读取响应失败: {e}"))?;
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取响应失败: {e}"))?;
     Ok(blocks(&body, "Bucket")
         .into_iter()
         .map(|b| BucketInfo {
@@ -336,7 +362,10 @@ async fn fetch_objects(
     params.retain(|(_, v)| !v.is_empty());
     let date = gmt_now();
     let resource = canonical_resource(bucket, "", &params);
-    let sig = hmac_sha1(&ep.secret, &string_to_sign("GET", "", &date, &ep.sts_token, &resource));
+    let sig = hmac_sha1(
+        &ep.secret,
+        &string_to_sign("GET", "", &date, &ep.sts_token, &resource),
+    );
     let mut req = client(ep)?
         .get(url_of(ep, bucket, "", &params))
         .header("Date", &date)
@@ -345,7 +374,10 @@ async fn fetch_objects(
         req = req.header("x-oss-security-token", &ep.sts_token);
     }
     let resp = check(req.send().await.map_err(|e| format!("网络请求失败: {e}"))?).await?;
-    let body = resp.text().await.map_err(|e| format!("读取响应失败: {e}"))?;
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取响应失败: {e}"))?;
 
     let mut objects: Vec<ObjectInfo> = blocks(&body, "Contents")
         .into_iter()
@@ -369,7 +401,10 @@ async fn fetch_objects(
         }
     }
     let next_token = tag(&body, "NextContinuationToken").map(|s| s.to_string());
-    Ok(RawPage { objects, next_token })
+    Ok(RawPage {
+        objects,
+        next_token,
+    })
 }
 
 /* ── 列表索引缓存：排序 / 时间筛选 / 分页在服务端完成，翻页不必重复扫描 ── */
@@ -404,11 +439,20 @@ fn cache_get(key: &str) -> Option<(Vec<ObjectInfo>, bool)> {
 }
 
 fn cache_put(key: String, objects: Vec<ObjectInfo>, scan_truncated: bool) {
-    let Ok(mut cache) = index_cache().lock() else { return };
+    let Ok(mut cache) = index_cache().lock() else {
+        return;
+    };
     if cache.len() >= MAX_INDEX_ENTRIES {
         cache.clear();
     }
-    cache.insert(key, IndexEntry { created: Instant::now(), objects, scan_truncated });
+    cache.insert(
+        key,
+        IndexEntry {
+            created: Instant::now(),
+            objects,
+            scan_truncated,
+        },
+    );
 }
 
 /// 对象变动（上传 / 删除）后索引失效
@@ -447,7 +491,11 @@ fn sort_objects(list: &mut [ObjectInfo], sort: &str) {
     let desc = sort.ends_with("desc");
     list.sort_by(|a, b| {
         if a.is_folder != b.is_folder {
-            return if a.is_folder { Ordering::Less } else { Ordering::Greater };
+            return if a.is_folder {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
         }
         let ord = if by_name {
             a.key.cmp(&b.key)
@@ -456,7 +504,11 @@ fn sort_objects(list: &mut [ObjectInfo], sort: &str) {
             let tb = object_time(b);
             ta.cmp(&tb).then_with(|| a.key.cmp(&b.key))
         };
-        if desc { ord.reverse() } else { ord }
+        if desc {
+            ord.reverse()
+        } else {
+            ord
+        }
     });
 }
 
@@ -524,7 +576,11 @@ async fn list_page(
     let total_pages = total_pages.max(1);
     let page = page.max(1).min(total_pages as u32);
     let begin = (page as usize - 1) * page_size as usize;
-    let objects: Vec<ObjectInfo> = objects.into_iter().skip(begin).take(page_size as usize).collect();
+    let objects: Vec<ObjectInfo> = objects
+        .into_iter()
+        .skip(begin)
+        .take(page_size as usize)
+        .collect();
     Ok(ObjectListResult {
         prefix: prefix.to_string(),
         objects,
@@ -535,7 +591,6 @@ async fn list_page(
     })
 }
 
-
 /// 读取文本类对象内容用于在线预览；超出上限的部分截断
 async fn get_object_text(ep: &Endpoint, bucket: &str, key: &str) -> Result<Value, String> {
     if bucket.is_empty() || key.is_empty() {
@@ -544,7 +599,10 @@ async fn get_object_text(ep: &Endpoint, bucket: &str, key: &str) -> Result<Value
     let params: Vec<(String, String)> = vec![];
     let date = gmt_now();
     let resource = canonical_resource(bucket, key, &params);
-    let sig = hmac_sha1(&ep.secret, &string_to_sign("GET", "", &date, &ep.sts_token, &resource));
+    let sig = hmac_sha1(
+        &ep.secret,
+        &string_to_sign("GET", "", &date, &ep.sts_token, &resource),
+    );
     let mut req = client(ep)?
         .get(url_of(ep, bucket, key, &params))
         .header("Date", &date)
@@ -562,7 +620,11 @@ async fn get_object_text(ep: &Endpoint, bucket: &str, key: &str) -> Result<Value
     let size = resp.content_length().unwrap_or(0);
     let mut buf: Vec<u8> = Vec::new();
     let mut truncated = false;
-    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("读取对象内容失败: {e}"))? {
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("读取对象内容失败: {e}"))?
+    {
         let room = MAX_PREVIEW_BYTES.saturating_sub(buf.len());
         if chunk.len() > room {
             buf.extend_from_slice(&chunk[..room]);
@@ -588,7 +650,10 @@ async fn head_object(ep: &Endpoint, bucket: &str, key: &str) -> Result<Value, St
     let params: Vec<(String, String)> = vec![];
     let date = gmt_now();
     let resource = canonical_resource(bucket, key, &params);
-    let sig = hmac_sha1(&ep.secret, &string_to_sign("HEAD", "", &date, &ep.sts_token, &resource));
+    let sig = hmac_sha1(
+        &ep.secret,
+        &string_to_sign("HEAD", "", &date, &ep.sts_token, &resource),
+    );
     let mut req = client(ep)?
         .head(url_of(ep, bucket, key, &params))
         .header("Date", &date)
@@ -598,7 +663,12 @@ async fn head_object(ep: &Endpoint, bucket: &str, key: &str) -> Result<Value, St
     }
     let resp = check(req.send().await.map_err(|e| format!("网络请求失败: {e}"))?).await?;
     let h = resp.headers();
-    let get = |name: &str| h.get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let get = |name: &str| {
+        h.get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    };
     Ok(serde_json::json!({
         "key": key,
         "size": get("content-length").parse::<u64>().unwrap_or(0),
@@ -617,7 +687,10 @@ async fn delete_object(ep: &Endpoint, bucket: &str, key: &str) -> Result<(), Str
     let params: Vec<(String, String)> = vec![];
     let date = gmt_now();
     let resource = canonical_resource(bucket, key, &params);
-    let sig = hmac_sha1(&ep.secret, &string_to_sign("DELETE", "", &date, &ep.sts_token, &resource));
+    let sig = hmac_sha1(
+        &ep.secret,
+        &string_to_sign("DELETE", "", &date, &ep.sts_token, &resource),
+    );
     let mut req = client(ep)?
         .delete(url_of(ep, bucket, key, &params))
         .header("Date", &date)
@@ -640,7 +713,10 @@ fn presign_url(ep: &Endpoint, bucket: &str, key: &str, expires_secs: i64) -> Res
         params.push(("security-token".into(), ep.sts_token.clone()));
     }
     let resource = canonical_resource(bucket, key, &params);
-    let sig = hmac_sha1(&ep.secret, &string_to_sign("GET", "", &expires.to_string(), "", &resource));
+    let sig = hmac_sha1(
+        &ep.secret,
+        &string_to_sign("GET", "", &expires.to_string(), "", &resource),
+    );
     let mut url = format!(
         "{}?OSSAccessKeyId={}&Expires={}&Signature={}",
         url_of(ep, bucket, key, &[]),
@@ -719,7 +795,10 @@ async fn download_file(
     let params: Vec<(String, String)> = vec![];
     let date = gmt_now();
     let resource = canonical_resource(bucket, key, &params);
-    let sig = hmac_sha1(&ep.secret, &string_to_sign("GET", "", &date, &ep.sts_token, &resource));
+    let sig = hmac_sha1(
+        &ep.secret,
+        &string_to_sign("GET", "", &date, &ep.sts_token, &resource),
+    );
     let mut req = client(ep)?
         .get(url_of(ep, bucket, key, &params))
         .header("Date", &date)
@@ -734,17 +813,24 @@ async fn download_file(
         .map_err(|e| format!("创建本地文件失败: {e}"))?;
     let mut written: u64 = 0;
     while let Some(chunk) = resp.chunk().await.map_err(|e| format!("下载中断: {e}"))? {
-        file.write_all(&chunk).await.map_err(|e| format!("写入本地文件失败: {e}"))?;
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| format!("写入本地文件失败: {e}"))?;
         written += chunk.len() as u64;
     }
-    file.flush().await.map_err(|e| format!("写入本地文件失败: {e}"))?;
+    file.flush()
+        .await
+        .map_err(|e| format!("写入本地文件失败: {e}"))?;
     Ok(serde_json::json!({ "key": key, "path": local_path, "size": written, "total": total }))
 }
 
 /* ────────────────── 命令入口 ────────────────── */
 
 fn str_field(v: &Value, name: &str) -> String {
-    v.get(name).and_then(|x| x.as_str()).unwrap_or("").to_string()
+    v.get(name)
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// 元数据类操作：list_buckets / list_objects / head_object / delete_object / presign_url
@@ -766,16 +852,26 @@ pub async fn request(c: &Connection, req: Value) -> Result<Value, String> {
                 &str_field(&req, "end_time"),
                 &str_field(&req, "sort"),
                 req.get("page").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as u32,
-                req.get("page_size").and_then(|v| v.as_u64()).unwrap_or(100).clamp(1, 1000) as u32,
-                req.get("refresh").and_then(|v| v.as_bool()).unwrap_or(false),
+                req.get("page_size")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(100)
+                    .clamp(1, 1000) as u32,
+                req.get("refresh")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
             )
             .await?;
             Ok(serde_json::to_value(result).map_err(|e| e.to_string())?)
         }
-        "get_object_text" => get_object_text(&ep, &str_field(&req, "bucket"), &str_field(&req, "key")).await,
-        "head_object" => head_object(&ep, &str_field(&req, "bucket"), &str_field(&req, "key")).await,
+        "get_object_text" => {
+            get_object_text(&ep, &str_field(&req, "bucket"), &str_field(&req, "key")).await
+        }
+        "head_object" => {
+            head_object(&ep, &str_field(&req, "bucket"), &str_field(&req, "key")).await
+        }
         "delete_object" => {
-            let result = delete_object(&ep, &str_field(&req, "bucket"), &str_field(&req, "key")).await;
+            let result =
+                delete_object(&ep, &str_field(&req, "bucket"), &str_field(&req, "key")).await;
             cache_clear();
             result?;
             Ok(serde_json::json!({ "ok": true }))
@@ -784,7 +880,9 @@ pub async fn request(c: &Connection, req: Value) -> Result<Value, String> {
             &ep,
             &str_field(&req, "bucket"),
             &str_field(&req, "key"),
-            req.get("expires_secs").and_then(|v| v.as_i64()).unwrap_or(3600),
+            req.get("expires_secs")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(3600),
         ),
         other => Err(format!("不支持的 OSS 操作: {other}")),
     }

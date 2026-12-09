@@ -137,11 +137,32 @@ export interface SyncOutcome {
   conflicts: SyncConflict[];
 }
 
+/** 内置 MCP 服务配置 */
+export interface McpConfig {
+  enabled: boolean;
+  port: number;
+  token: string;
+  read_only: boolean;
+}
+
+/** MCP 服务运行状态 */
+export interface McpStatus {
+  running: boolean;
+  port: number;
+  url: string;
+  token: string;
+  read_only: boolean;
+  started_at: number | null;
+  /** 端口被占用时自动轮换前的原端口 */
+  rotated_from: number | null;
+}
+
 export interface AppConfig {
   connections: Connection[];
   models: ModelConfig[];
   active_model_id: string;
   sync: SyncConfig;
+  mcp: McpConfig;
 }
 
 export interface ChatMessage {
@@ -152,7 +173,7 @@ export interface ChatMessage {
   /** Agent 步骤：待执行的命令 */
   command?: string;
   /** 命令类型(用于代码块标注) */
-  commandKind?: "sql" | "redis" | "elasticsearch" | "milvus" | "mongodb";
+  commandKind?: "sql" | "redis" | "elasticsearch" | "milvus" | "mongodb" | "cypher" | "promql";
   /** Agent 步骤状态 */
   status?: "thinking" | "pending" | "running" | "done" | "error" | "skipped" | "stopped";
   /** 需要用户确认的原因(写入 / 修改 / 删除等) */
@@ -367,7 +388,7 @@ export interface OssObjectText {
 }
 
 export type OssRequest = {
-  action: "list_buckets" | "list_objects" | "get_object_text" | "head_object" | "delete_object" | "presign_url";
+  action: "list_buckets" | "create_bucket" | "delete_bucket" | "list_objects" | "get_object_text" | "head_object" | "delete_object" | "presign_url";
   bucket?: string;
   prefix?: string;
   /** ISO 8601 时间，服务端按最后修改时间过滤 */

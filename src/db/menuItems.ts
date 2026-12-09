@@ -128,6 +128,41 @@ function splitSchema(name: string, fallback: string): [string, string] {
   return i > 0 && i < name.length - 1 ? [name.slice(0, i), name.slice(i + 1)] : [fallback, name];
 }
 
+/* ── 图（Cypher）：菜单按 kind + caps 生成，不按 db_type 写分支 ── */
+function graphIsRelationship(c: TableCtx) {
+  return c.tableType === "relationship";
+}
+
+function graphPreviewCypher(c: TableCtx) {
+  const label = ident(c, c.table);
+  return graphIsRelationship(c)
+    ? `MATCH (a)-[r:${label}]->(b)\nRETURN a, r, b\nLIMIT 100`
+    : `MATCH (n:${label})\nRETURN n\nLIMIT 100`;
+}
+
+function graphCountCypher(c: TableCtx) {
+  const label = ident(c, c.table);
+  return graphIsRelationship(c)
+    ? `MATCH ()-[r:${label}]->()\nRETURN count(r) AS total`
+    : `MATCH (n:${label})\nRETURN count(n) AS total`;
+}
+
+function graphSchemaCypher(c: TableCtx) {
+  const literal = JSON.stringify(c.table);
+  return graphIsRelationship(c)
+    ? `CALL db.schema.relationshipTypeProperties()\nYIELD relType, propertyName, propertyTypes, mandatory\nWHERE relType = ${literal}\nRETURN propertyName, propertyTypes, mandatory\nORDER BY propertyName`
+    : `CALL db.schema.nodeTypeProperties()\nYIELD nodeLabels, propertyName, propertyTypes, mandatory\nWHERE ${literal} IN nodeLabels\nRETURN propertyName, propertyTypes, mandatory\nORDER BY propertyName`;
+}
+
+async function graphOverview(c: DbCtx) {
+  await prepare(c);
+  await st().runSql(`CALL { MATCH (n) RETURN count(n) AS nodes }
+CALL { MATCH ()-[r]->() RETURN count(r) AS relationships }
+CALL { CALL db.labels() YIELD label RETURN collect(label) AS labels }
+CALL { CALL db.relationshipTypes() YIELD relationshipType RETURN collect(relationshipType) AS relationshipTypes }
+RETURN nodes, relationships, labels, relationshipTypes`);
+}
+
 /** 行数限制语法：SQL Server 用 TOP n（写在 SELECT 之后），其余方言用 LIMIT n（写在末尾） */
 function limitSql(conn: Connection, n: number) {
   return conn.db_type === "sqlserver"
@@ -197,10 +232,19 @@ async function runDropDb(c: DbCtx) {
 function newQuerySql(c: { conn: Connection; driver: DriverMeta }, database: string) {
   const db = database || c.conn.database;
   const { top, tail } = limitSql(c.conn, 100);
+  // InfluxDB 3 通过 API 的 db 参数选择数据库，SQL 中不能写 "database".measurement
+  const qualifier = c.conn.db_type === "influxdb3" || !db
+    ? ""
+    : `${quoteIdent(c.conn.db_type, db)}.`;
   return (
     `-- ${c.conn.name}${db ? ` / ${db}` : ""}\n` +
-    `SELECT ${top}* FROM ${db ? quoteIdent(c.conn.db_type, db) + "." : ""}<${c.driver.tableLabel}>${tail};`
+    `SELECT ${top}* FROM ${qualifier}<${c.driver.tableLabel}>${tail};`
   );
+}
+
+/** InfluxDB 3 写入模板：内容为 Line Protocol，由编辑器「写入」按钮提交 */
+function lineProtocolTemplate(target: string) {
+  return `# ${target} · Line Protocol（编辑后点击「写入」提交）\n${target},host=example temp=21.5\n`;
 }
 
 /** 查看对象结构的 SQL；当前类型无法表达时返回 null（菜单自动隐藏该条目） */
@@ -507,6 +551,8 @@ const CONNECTION_ITEMS: Items<ConnCtx> = [
     run: (c) => st().openMessaging(c.conn.id) },
   { id: "conn.storage", label: "打开对象存储工作区", when: (c) => c.driver.caps.storage,
     run: (c) => st().openStorage(c.conn.id) },
+  { id: "conn.createBucket", label: "新建 Bucket…", when: (c) => c.driver.caps.storage,
+    run: (c) => createStorageBucket(c.conn) },
   {
     id: "conn.newQuery",
     label: "新建查询",
@@ -531,6 +577,8 @@ const CONNECTION_ITEMS: Items<ConnCtx> = [
         ? vectorRequest("collections/list", { dbName: st().dbTree[c.conn.id]?.selectedDb || c.conn.database || "default" })
         : c.driver.kind === "doc"
         ? mongoCmd({ find: "your_collection", filter: {}, limit: 20 })
+        : c.driver.queryLanguage === "promql"
+        ? "up"
         : c.driver.caps.mapping ? "GET /_cluster/health" : "KEYS *");
     },
   },
@@ -601,7 +649,7 @@ const CONNECTION_ITEMS: Items<ConnCtx> = [
           : c.driver.caps.messaging
           ? (c.conn.kafka?.bootstrap_servers ?? []).join(", ")
           : c.driver.caps.storage
-          ? `${c.conn.oss?.scheme ?? "https"}://${c.conn.host}${c.conn.database ? `（默认 Bucket: ${c.conn.database}）` : ""}`
+          ? `${c.conn.oss?.scheme ?? "https"}://${c.conn.host}${c.conn.port && c.conn.port !== 80 && c.conn.port !== 443 ? `:${c.conn.port}` : ""}${c.conn.database ? `（默认 Bucket: ${c.conn.database}）` : ""}`
           : `${c.conn.host}:${c.conn.port}`,
         "已复制（不含密码）"
       ),
@@ -697,6 +745,20 @@ const SQL_DB_ITEMS: Items<DbCtx> = [
       st().setEditorSql(newQuerySql(c, c.database));
     },
   },
+  {
+    id: "db.writeLp",
+    label: "写入 Line Protocol…",
+    hint: "在编辑器中编辑数据点，点击「写入」提交",
+    when: (c) => c.driver.caps.lineProtocol,
+    run: async (c) => {
+      await st().selectConnection(c.conn.id);
+      if (st().dbTree[c.conn.id]?.selectedDb !== c.database) {
+        await st().selectDatabase(c.conn.id, c.database);
+      }
+      showRight();
+      st().setEditorSql(lineProtocolTemplate("<Measurement>"));
+    },
+  },
   { id: "db.refresh", label: (c) => `刷新${c.driver.tableLabel}列表`, run: refreshTables },
   { sep: true },
   { id: "db.search", label: "搜索表…", planned: true },
@@ -775,6 +837,59 @@ const KV_DB_ITEMS: Items<DbCtx> = [
     },
   },
 ];
+
+/* ────────────────── 对象存储：Bucket 管理 ────────────────── */
+
+/** S3 / RustFS / OSS 通用 Bucket 命名校验（与对象工作区保持一致） */
+function validBucketName(name: string) {
+  return /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(name);
+}
+
+async function createStorageBucket(conn: Connection) {
+  const input = await st().askText({
+    title: "新建 Bucket",
+    message: "Bucket 名称需为 3–63 个字符，仅含小写字母、数字、点和短横线，且以字母或数字开头结尾。",
+    placeholder: "my-bucket",
+    confirmText: "创建",
+  });
+  if (input === null) return;
+  const name = input.trim();
+  if (!validBucketName(name)) {
+    toast("Bucket 名称不合法：需 3–63 字符，仅含小写字母、数字、点和短横线");
+    return;
+  }
+  try {
+    await api.ossRequest(conn.id, { action: "create_bucket", bucket: name });
+    toast(`已创建 Bucket「${name}」`);
+    await refreshConn(conn.id);
+  } catch (e) {
+    toast(`创建 Bucket 失败: ${e}`);
+  }
+}
+
+async function dropStorageBucket(c: DbCtx) {
+  const name = c.database;
+  const input = await st().askText({
+    title: `删除 Bucket「${name}」`,
+    message: "只有空 Bucket 才能删除；该操作不可撤销。请输入 Bucket 名称确认。",
+    placeholder: name,
+    expect: name,
+    confirmText: "删除",
+    danger: true,
+  });
+  if (input === null) return;
+  if (input !== name) {
+    toast("Bucket 名称不匹配，已取消删除");
+    return;
+  }
+  try {
+    await api.ossRequest(c.conn.id, { action: "delete_bucket", bucket: name });
+    toast(`已删除 Bucket「${name}」`);
+    await refreshConn(c.conn.id);
+  } catch (e) {
+    toast(`删除 Bucket 失败: ${e}`);
+  }
+}
 
 const DB_ITEMS: Record<string, Items<DbCtx>> = {
   sql: SQL_DB_ITEMS,
@@ -899,7 +1014,13 @@ const DB_ITEMS: Record<string, Items<DbCtx>> = {
     USE_DB_ITEM,
     { id: "db.refresh", label: "刷新标签", run: refreshTables },
     { sep: true },
-    { id: "db.stats", label: "图概览", hint: "节点 / 边数量与标签分布", when: (c) => c.driver.caps.stats, planned: true },
+    {
+      id: "db.stats",
+      label: "图概览",
+      hint: "节点 / 边数量与标签分布",
+      when: (c) => c.driver.caps.stats && c.driver.caps.console,
+      run: graphOverview,
+    },
     { sep: true },
     { id: "db.create", label: "新建标签 / 边类型…", when: (c) => c.driver.caps.write, planned: true },
     { id: "db.subgraph", label: "子图可视化", when: (c) => c.driver.caps.subgraph, planned: true },
@@ -916,6 +1037,9 @@ const DB_ITEMS: Record<string, Items<DbCtx>> = {
     },
     { id: "db.refresh", label: "刷新 Bucket 列表", run: (c) => refreshConn(c.conn.id) },
     { sep: true },
+    { id: "db.create", label: "新建 Bucket…", when: (c) => c.driver.caps.storage, run: (c) => createStorageBucket(c.conn) },
+    { id: "db.drop", label: "删除 Bucket…", when: (c) => c.driver.caps.storage, danger: true, run: dropStorageBucket },
+    { sep: true },
     { id: "db.copyName", label: "复制 Bucket 名", run: (c) => copyText(c.database) },
   ],
 };
@@ -925,6 +1049,15 @@ const DB_ITEMS: Record<string, Items<DbCtx>> = {
 /** 预览前 100 行：左栏双击表名与右键菜单共用 */
 export async function previewTableRows(c: TableCtx) {
   await prepare(c);
+  // Prometheus 的「表」是指标，双击 / 预览即执行同名 PromQL 瞬时查询
+  if (c.driver.queryLanguage === "promql") {
+    await st().runSql(c.table);
+    return;
+  }
+  if (c.driver.kind === "graph" && c.driver.caps.console) {
+    await st().runSql(graphPreviewCypher(c));
+    return;
+  }
   const { top, tail } = limitSql(c.conn, 100);
   await st().runSql(`SELECT ${top}* FROM ${ident(c, c.table)}${tail}`);
 }
@@ -963,6 +1096,17 @@ const SQL_TABLE_ITEMS: Items<TableCtx> = [
       showRight();
       const { top, tail } = limitSql(c.conn, 100);
       st().setEditorSql(`SELECT ${top}*\nFROM ${ident(c, c.table)}\nWHERE 1 = 1${tail};`);
+    },
+  },
+  {
+    id: "t.writeLp",
+    label: "写入 Line Protocol…",
+    hint: (c) => `向 ${c.table} 写入数据点`,
+    when: (c) => c.driver.caps.lineProtocol,
+    run: async (c) => {
+      await prepare(c);
+      showRight();
+      st().setEditorSql(lineProtocolTemplate(c.table));
     },
   },
   {
@@ -1276,8 +1420,9 @@ const TABLE_ITEMS: Record<string, Items<TableCtx>> = {
     { id: "t.drop", label: "删除索引", when: (c) => c.driver.caps.write, danger: true, planned: true },
   ],
   ts: [
-    { id: "t.preview", label: "最近数据预览", planned: true },
-    { id: "t.keys", label: "查看 field / tag keys", when: (c) => c.driver.caps.columns, planned: true },
+    { id: "t.preview", label: "最近数据预览", when: (c) => c.driver.queryLanguage === "promql", run: previewTableRows },
+    { id: "t.previewPlanned", label: "最近数据预览", when: (c) => c.driver.queryLanguage !== "promql", planned: true },
+    { id: "t.keys", label: "查看 field / tag keys", when: (c) => c.driver.caps.columns && c.driver.queryLanguage !== "promql", planned: true },
     { id: "t.agg", label: "聚合查询（按时间降采样）", planned: true },
     { id: "t.retention", label: "保留策略", when: (c) => c.driver.caps.retention, planned: true },
     { sep: true },
@@ -1286,9 +1431,24 @@ const TABLE_ITEMS: Record<string, Items<TableCtx>> = {
     { id: "t.drop", label: "删除 series / measurement", when: (c) => c.driver.caps.write, danger: true, planned: true },
   ],
   graph: [
-    { id: "t.preview", label: "预览节点 / 边", planned: true },
-    { id: "t.schema", label: "查看属性 Schema", when: (c) => c.driver.caps.columns, planned: true },
-    { id: "t.count", label: "统计数量", when: (c) => c.driver.caps.stats, planned: true },
+    {
+      id: "t.preview",
+      label: "预览节点 / 边",
+      when: (c) => c.driver.caps.console,
+      run: previewTableRows,
+    },
+    {
+      id: "t.schema",
+      label: "查看属性 Schema",
+      when: (c) => c.driver.caps.columns && c.driver.caps.console,
+      run: async (c) => { await prepare(c); await st().runSql(graphSchemaCypher(c)); },
+    },
+    {
+      id: "t.count",
+      label: "统计数量",
+      when: (c) => c.driver.caps.stats && c.driver.caps.console,
+      run: async (c) => { await prepare(c); await st().runSql(graphCountCypher(c)); },
+    },
     { sep: true },
     { id: "t.copyName", label: (c) => `复制${c.driver.tableLabel}名`, run: (c) => copyText(c.table) },
     { id: "t.subgraph", label: "图可视化（展开 N 跳）", when: (c) => c.driver.caps.subgraph, planned: true },
@@ -1301,6 +1461,15 @@ const TABLE_ITEMS: Record<string, Items<TableCtx>> = {
 
 const COLUMN_ITEMS: Items<ColumnCtx> = [
   { id: "col.copy", label: "复制列名", run: (c) => copyText(ident(c, c.column)) },
+  {
+    id: "col.promql",
+    label: "按标签筛选（PromQL 模板）",
+    when: (c) => c.driver.queryLanguage === "promql" && c.column !== "__name__",
+    run: (c) => {
+      showRight();
+      st().setEditorSql(`${c.table}{${c.column}=""}`);
+    },
+  },
   {
     id: "col.select",
     label: "生成 SELECT 模板",

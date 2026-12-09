@@ -4,13 +4,15 @@ import { api } from "../api";
 import { useStore } from "../store";
 import DbTypeIcon from "./DbTypeIcon";
 import { Search } from "lucide-react";
-import { defaultPortOf, driverOf } from "../db/drivers";
-import type { DbKind } from "../db/drivers";
+import { categoryOf, defaultPortOf, driverOf } from "../db/drivers";
+import type { DbCategory } from "../db/drivers";
 import type { ClickHouseConfig, Connection, KafkaConfig, MqttConfig, OssConfig } from "../types";
 
 const DEFAULT_OSS: OssConfig = { scheme: "https", sts_token: "" };
 /** S3 兼容默认值：path-style 兼容面最广（R2 / MinIO），AWS 用户可自行关闭 */
 const DEFAULT_S3: OssConfig = { scheme: "https", sts_token: "", region: "us-east-1", path_style: true };
+/** RustFS 自建服务默认走 http + path-style（9000 为 S3 API 端口） */
+const DEFAULT_RUSTFS: OssConfig = { scheme: "http", sts_token: "", region: "us-east-1", path_style: true };
 
 const DEFAULT_CLICKHOUSE: ClickHouseConfig = { scheme: "http" };
 
@@ -92,6 +94,25 @@ const TYPE_META = [
     ],
   },
   {
+    key: "influxdb3", label: "InfluxDB 3", desc: "时序数据库 · SQL 查询 + Line Protocol 写入",
+    features: [
+      { title: "查询", items: ["SQL 查询（/api/v3/query_sql）", "结果表格", "执行计划（EXPLAIN）"] },
+      { title: "写入", items: ["Line Protocol 写入", "精度 ns / us / ms / s / auto", "写入后刷新 Measurement 列表"] },
+      { title: "数据浏览", items: ["数据库 / Measurement / 字段", "time / tag / field 角色", "预览前 100 行", "行计数"] },
+      { title: "连接", items: ["Token 认证（apiv3_）", "HTTP / HTTPS", "跳过证书校验", "连接测试"] },
+      { title: "说明", items: ["SQL 只读；写入使用 Line Protocol", "InfluxDB 3 Core 不开放 SQL DDL"] },
+    ],
+  },
+  {
+    key: "prometheus", label: "Prometheus", desc: "时序监控 · PromQL 只读查询",
+    features: [
+      { title: "查询", items: ["PromQL 即时查询（/api/v1/query）", "vector / matrix / scalar 结果表格", "只读控制台"] },
+      { title: "数据浏览", items: ["对象树（指标 → 标签）", "指标列表（__name__）", "标签筛选 PromQL 模板"] },
+      { title: "连接", items: ["HTTP / HTTPS", "Basic Auth 或 Bearer Token", "跳过证书校验", "连接测试"] },
+      { title: "说明", items: ["无库层级；一次执行一条 PromQL", "Prometheus HTTP API 不提供写入 / 删除"] },
+    ],
+  },
+  {
     key: "redis", label: "Redis", desc: "内存键值数据库",
     features: [
       { title: "键浏览", items: ["SCAN 键列表", "逻辑库切换（db0–db15）", "键数量（DBSIZE）"] },
@@ -120,6 +141,15 @@ const TYPE_META = [
       { title: "管理", items: ["新建 / 删除集合", "重命名集合", "清空集合", "列表与规范删除"] },
       { title: "统计", items: ["集合统计（collStats）", "数据库统计（dbStats）", "索引查看"] },
       { title: "连接", items: ["TLS / 跳过证书校验", "账号密码认证", "连接测试"] },
+    ],
+  },
+  {
+    key: "neo4j", label: "Neo4j", desc: "图数据库 · Cypher 查询",
+    features: [
+      { title: "数据浏览", items: ["数据库 / 节点标签 / 关系类型 / 属性", "节点与关系预览", "数量统计"] },
+      { title: "查询", items: ["Cypher 控制台", "节点 / 关系折叠展示", "行数上限保护"] },
+      { title: "管理", items: ["图概览（节点 / 边 / 标签）", "Cypher 写入（需确认）", "属性 Schema 查看"] },
+      { title: "连接", items: ["HTTP API 7474", "HTTPS / 跳过证书校验", "用户名密码认证", "连接测试"] },
     ],
   },
   {
@@ -154,6 +184,18 @@ const TYPE_META = [
     ],
   },
   {
+    key: "rustfs", label: "RustFS", desc: "Rust 实现的 S3 兼容对象存储",
+    features: [
+      { title: "列表浏览", items: ["Bucket 切换", "分页", "对象详情", "列表缓存"] },
+      { title: "Bucket", items: ["新建 Bucket", "删除 Bucket", "刷新列表"] },
+      { title: "列表搜索", items: ["名称前缀、时间区间、排序"] },
+      { title: "对象操作", items: ["上传（多文件）、下载、删除"] },
+      { title: "预览", items: ["图片、常见文本"] },
+      { title: "分享", items: ["临时下载地址（SigV4）"] },
+      { title: "连接", items: ["AWS SigV4 签名", "HTTP / HTTPS", "Path Style", "连接测试"] },
+    ],
+  },
+  {
     key: "kafka", label: "Kafka", desc: "消息中间件 · Topic 与消费组",
     features: [
       { title: "消息浏览", items: ["earliest / latest / offset / timestamp、text / hex"] },
@@ -176,16 +218,18 @@ const TYPE_META = [
   },
 ] as const;
 
-/** 类型选择区的分组：按 drivers.ts 的 kind 归类，只影响展示顺序 */
-const TYPE_SECTIONS: { label: string; kinds: DbKind[] }[] = [
-  { label: "关系型", kinds: ["sql"] },
-  { label: "键值", kinds: ["kv"] },
-  { label: "文档与检索", kinds: ["doc", "search"] },
-  { label: "向量", kinds: ["vector"] },
-  { label: "时序", kinds: ["ts"] },
-  { label: "图", kinds: ["graph"] },
-  { label: "对象存储", kinds: ["storage"] },
-  { label: "消息", kinds: ["messaging"] },
+/** 类型选择区的分组：按 drivers.ts 的展示分类归类，只影响展示顺序 */
+const TYPE_SECTIONS: { label: string; categories: DbCategory[] }[] = [
+  { label: "关系型", categories: ["sql"] },
+  { label: "键值", categories: ["kv"] },
+  { label: "文档", categories: ["doc"] },
+  { label: "检索", categories: ["search"] },
+  { label: "向量", categories: ["vector"] },
+  { label: "时序", categories: ["ts"] },
+  { label: "图", categories: ["graph"] },
+  { label: "对象存储", categories: ["storage"] },
+  { label: "消息", categories: ["messaging"] },
+  { label: "IoT 消息", categories: ["iot"] },
 ];
 
 export default function ConnectionDialog() {
@@ -232,7 +276,7 @@ export default function ConnectionDialog() {
     label: s.label,
     items: TYPE_META.filter(
       (t) =>
-        s.kinds.includes(driverOf(t.key).kind) &&
+        s.categories.includes(categoryOf(driverOf(t.key))) &&
         (!q || `${t.label} ${t.desc} ${t.key}`.toLowerCase().includes(q)),
     ),
   })).filter((s) => s.items.length > 0);
@@ -242,7 +286,7 @@ export default function ConnectionDialog() {
     setForm((f) => {
       if (f.db_type === t) return f;
       // 切换 Kafka / ES / 向量类型时清空其他驱动的认证信息与默认库。
-      const clearAuth = driverOf(t).caps.mapping || driverOf(t).kind === "vector" || t === "kafka";
+      const clearAuth = driverOf(t).caps.mapping || driverOf(t).kind === "vector" || t === "kafka" || t === "influxdb3" || t === "prometheus";
       return {
         ...f,
         db_type: t,
@@ -254,6 +298,7 @@ export default function ConnectionDialog() {
         ...(t === "mqtt" && f.host === "127.0.0.1" ? { host: "" } : {}),
         ...(t === "aliyun_oss" ? { host: "oss-cn-hangzhou.aliyuncs.com", port: 443 } : {}),
         ...(t === "s3" ? { host: "", port: 443 } : {}),
+        ...(t === "rustfs" ? { host: "127.0.0.1", port: 9000 } : {}),
         ...(f.db_type === "aliyun_oss" && t !== "aliyun_oss" && f.host.endsWith(".aliyuncs.com")
           ? { host: "127.0.0.1", username: "", password: "" }
           : {}),
@@ -263,16 +308,22 @@ export default function ConnectionDialog() {
           ? f.oss ?? { ...DEFAULT_OSS }
           : t === "s3"
             ? { ...DEFAULT_S3, ...(f.oss ?? {}) }
-            : null,
+            : t === "rustfs"
+              ? { ...DEFAULT_RUSTFS, ...(f.oss ?? {}), scheme: "http", path_style: true }
+              : null,
         clickhouse: t === "clickhouse" ? f.clickhouse ?? { ...DEFAULT_CLICKHOUSE } : null,
       };
     });
   };
   const isOss = form.db_type === "aliyun_oss";
   const isS3 = form.db_type === "s3";
+  const isRustFs = form.db_type === "rustfs";
+  /** S3 系兼容对象存储（S3 / R2 / RustFS / MinIO） */
+  const isS3Family = isS3 || isRustFs;
   /** 对象存储（OSS / S3 兼容）共用 Bucket + 对象工作区 */
-  const isObjectStore = isOss || isS3;
+  const isObjectStore = isOss || isS3Family;
   const isClickhouse = form.db_type === "clickhouse";
+  const isInflux3 = form.db_type === "influxdb3";
   /** 本地文件型（SQLite / DuckDB）：database 字段存文件路径，无主机 / 端口 / 认证 */
   const isLocalFile = driverOf(form.db_type).caps.localFile;
   const pickLocalFile = async () => {
@@ -288,15 +339,18 @@ export default function ConnectionDialog() {
   };
   const isEs = form.db_type === "elasticsearch";
   const isMilvus = form.db_type === "milvus";
-  const oss = form.oss ?? (isS3 ? DEFAULT_S3 : DEFAULT_OSS);
+  const isNeo4j = form.db_type === "neo4j";
+  const isPrometheus = form.db_type === "prometheus";
+  const oss = form.oss ?? (isS3 ? DEFAULT_S3 : isRustFs ? DEFAULT_RUSTFS : DEFAULT_OSS);
   const clickhouse = form.clickhouse ?? DEFAULT_CLICKHOUSE;
   const messaging = driverOf(form.db_type).caps.messaging;
   const isKafka = form.db_type === "kafka";
   const isMqtt = form.db_type === "mqtt";
   /** Kafka / MQTT 有专用 TLS 配置，OSS / ClickHouse 已有协议选择，其余类型使用通用 TLS 开关 */
   const showTlsToggle = !isKafka && !isMqtt && !isObjectStore && !isClickhouse;
-  /** 未设置时沿用历史默认：ES / SQL Server 默认加密，其余默认明文 */
-  const tlsEnabled = form.tls ?? (isEs || form.db_type === "sqlserver");
+  /** 未设置时沿用历史默认：ES / SQL Server 默认加密；Neo4j 主机带 https:// 时视为 HTTPS，便于显示证书校验选项 */
+  const neo4jHostSchemeIsHttps = isNeo4j && /^https:\/\//i.test(form.host.trim());
+  const tlsEnabled = form.tls ?? (isEs || form.db_type === "sqlserver" || neo4jHostSchemeIsHttps);
   const setTls = (enabled: boolean) => {
     setTestResult("");
     setForm({
@@ -331,7 +385,8 @@ export default function ConnectionDialog() {
   };
   const setOss = (patch: Partial<OssConfig>) => {
     setTestResult("");
-    setForm((f) => ({ ...f, oss: { ...(f.oss ?? DEFAULT_OSS), ...patch } }));
+    const base = isRustFs ? DEFAULT_RUSTFS : isS3 ? DEFAULT_S3 : DEFAULT_OSS;
+    setForm((f) => ({ ...f, oss: { ...(f.oss ?? base), ...patch } }));
   };
   const setClickHouseScheme = (next: ClickHouseConfig["scheme"]) => {
     setTestResult("");
@@ -457,11 +512,17 @@ export default function ConnectionDialog() {
                 </>
               ) : isObjectStore ? (
                 <>
-                  <label>{isS3 ? "Endpoint *" : "Endpoint（地域节点）*"}</label>
+                  <label>{isS3Family ? "Endpoint *" : "Endpoint（地域节点）*"}</label>
                   <input
                     value={form.host}
                     onChange={(e) => setForm({ ...form, host: e.target.value })}
-                    placeholder={isS3 ? "<account>.r2.cloudflarestorage.com 或 s3.amazonaws.com" : "oss-cn-hangzhou.aliyuncs.com"}
+                    placeholder={
+                      isRustFs
+                        ? "192.168.1.10 或 rustfs.example.com"
+                        : isS3
+                          ? "<account>.r2.cloudflarestorage.com 或 s3.amazonaws.com"
+                          : "oss-cn-hangzhou.aliyuncs.com"
+                    }
                   />
                   <label>端口</label>
                   <input
@@ -478,13 +539,13 @@ export default function ConnectionDialog() {
                     <option value="http">http</option>
                   </select>
                   {oss.scheme === "https" && skipVerifyControl}
-                  {isS3 && (
+                  {isS3Family && (
                     <>
                       <label>Region *</label>
                       <input
                         value={oss.region ?? ""}
                         onChange={(e) => setOss({ region: e.target.value })}
-                        placeholder="R2 填 auto；AWS 如 us-east-1"
+                        placeholder={isRustFs ? "默认 us-east-1" : "R2 填 auto；AWS 如 us-east-1"}
                       />
                       <label>寻址方式</label>
                       <label className="conn-check">
@@ -493,17 +554,23 @@ export default function ConnectionDialog() {
                           checked={!!oss.path_style}
                           onChange={(e) => setOss({ path_style: e.target.checked })}
                         />
-                        Path Style（MinIO / 自建服务建议开启）
+                        Path Style（MinIO / RustFS 等自建服务建议开启）
                       </label>
                     </>
                   )}
-                  <label>{isS3 ? "Access Key ID *" : "AccessKey ID *"}</label>
+                  <label>{isS3Family ? "Access Key ID *" : "AccessKey ID *"}</label>
                   <input
                     value={form.username}
                     onChange={(e) => setForm({ ...form, username: e.target.value })}
-                    placeholder={isS3 ? "R2 API Token 的 Access Key ID 或 AWS AK" : "建议使用仅有目标 Bucket 权限的 RAM 子账号"}
+                    placeholder={
+                      isRustFs
+                        ? "RustFS Access Key（默认账号，如 admin）"
+                        : isS3
+                          ? "R2 API Token 的 Access Key ID 或 AWS AK"
+                          : "建议使用仅有目标 Bucket 权限的 RAM 子账号"
+                    }
                   />
-                  <label>{isS3 ? "Secret Access Key *" : "AccessKey Secret *"}</label>
+                  <label>{isS3Family ? "Secret Access Key *" : "AccessKey Secret *"}</label>
                   <input
                     type="password"
                     value={form.password}
@@ -515,7 +582,7 @@ export default function ConnectionDialog() {
                     onChange={(e) => setForm({ ...form, database: e.target.value })}
                     placeholder="可选，留空则列出账号下全部 Bucket"
                   />
-                  <label>{isS3 ? "Session Token" : "STS Token"}</label>
+                  <label>{isS3Family ? "Session Token" : "STS Token"}</label>
                   <input
                     type="password"
                     value={oss.sts_token}
@@ -545,7 +612,7 @@ export default function ConnectionDialog() {
               ) : <>
                 <label>主机 *</label>
                 <input value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })}
-                  placeholder={isMilvus ? "主机名或 http(s)://主机（REST v2，默认 http）" : driverOf(form.db_type).caps.mapping ? "主机名或 http(s)://主机（默认 https）" : "主机名"} />
+                  placeholder={isMilvus ? "主机名或 http(s)://主机（REST v2，默认 http）" : isNeo4j ? "主机名或 http(s)://主机（HTTP API，默认 http）" : isInflux3 ? "主机名或 http(s)://主机（HTTP API，默认 8181）" : isPrometheus ? "主机名或 http(s)://主机（默认 http，端口 9090）" : driverOf(form.db_type).caps.mapping ? "主机名或 http(s)://主机（默认 https）" : "主机名"} />
                 <label>端口 *</label>
                 <input type="number" value={form.port} onChange={(e) => setForm({ ...form, port: Number(e.target.value) })} />
                 {showTlsToggle && (
@@ -554,7 +621,7 @@ export default function ConnectionDialog() {
                     <label className="conn-check">
                       <input type="checkbox" checked={tlsEnabled}
                         onChange={(e) => setTls(e.target.checked)} />
-                      {isEs || isMilvus ? "使用 HTTPS 加密连接" : "启用 TLS 加密连接"}
+                      {isEs || isMilvus || isNeo4j ? "使用 HTTPS 加密连接" : "启用 TLS 加密连接"}
                     </label>
                     {tlsEnabled && skipVerifyControl}
                   </>
@@ -649,22 +716,58 @@ export default function ConnectionDialog() {
                 </>
               )}
               {!messaging && !isOss && !isLocalFile && form.db_type !== "redis" && (
-                <>
-                  <label>用户名</label>
-                  <input value={form.username} placeholder={isMilvus ? "无认证或使用 Token 时留空" : undefined} onChange={(e) => setForm({ ...form, username: e.target.value })} />
-                  <label>{isMilvus ? "密码 / Token" : "密码"}</label>
-                  <input
-                    type="password"
-                    value={form.password}
-                    onChange={(e) => setForm({ ...form, password: e.target.value })}
-                  />
-                  <label>{driverOf(form.db_type).caps.mapping ? "默认索引" : "默认数据库"}</label>
-                  <input
-                    value={form.database}
-                    onChange={(e) => setForm({ ...form, database: e.target.value })}
-                    placeholder={isMilvus ? "可选，留空使用 default" : "可选"}
-                  />
-                </>
+                isInflux3 ? (
+                  <>
+                    <label>Token *</label>
+                    <input
+                      type="password"
+                      value={form.password}
+                      placeholder="apiv3_…（InfluxDB 3 管理员 Token）"
+                      onChange={(e) => setForm({ ...form, password: e.target.value })}
+                    />
+                    <label>默认数据库</label>
+                    <input
+                      value={form.database}
+                      onChange={(e) => setForm({ ...form, database: e.target.value })}
+                      placeholder="可选，如 orbit_test"
+                    />
+                  </>
+                ) : isPrometheus ? (
+                  <>
+                    <label>用户名</label>
+                    <input
+                      value={form.username}
+                      placeholder="反代 Basic Auth 用户名；公开实例可留空"
+                      onChange={(e) => setForm({ ...form, username: e.target.value })}
+                    />
+                    <label>密码 / Bearer Token</label>
+                    <input
+                      type="password"
+                      value={form.password}
+                      placeholder="仅填写此项时作为 Bearer Token"
+                      onChange={(e) => setForm({ ...form, password: e.target.value })}
+                    />
+                    <label>说明</label>
+                    <span>Prometheus 本身无库层级，指标在左栏直挂连接；控制台执行 PromQL（只读）。</span>
+                  </>
+                ) : (
+                  <>
+                    <label>用户名</label>
+                    <input value={form.username} placeholder={isMilvus ? "无认证或使用 Token 时留空" : undefined} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+                    <label>{isMilvus ? "密码 / Token" : "密码"}</label>
+                    <input
+                      type="password"
+                      value={form.password}
+                      onChange={(e) => setForm({ ...form, password: e.target.value })}
+                    />
+                    <label>{driverOf(form.db_type).caps.mapping ? "默认索引" : "默认数据库"}</label>
+                    <input
+                      value={form.database}
+                      onChange={(e) => setForm({ ...form, database: e.target.value })}
+                      placeholder={isMilvus ? "可选，留空使用 default" : isNeo4j ? "可选，留空使用 neo4j" : "可选"}
+                    />
+                  </>
+                )
               )}
               {form.db_type === "redis" && (
                 <>
@@ -709,7 +812,7 @@ export default function ConnectionDialog() {
               <button className="btn" onClick={closeDialog}>取消</button>
               <button
                 className="btn primary"
-                disabled={testing || !form.name.trim() || (isKafka ? !kafka.bootstrap_servers.some((s) => s.trim()) : isLocalFile ? !form.database.trim() : !form.host || (isOss && (!form.username.trim() || !form.password)))}
+                disabled={testing || !form.name.trim() || (isKafka ? !kafka.bootstrap_servers.some((s) => s.trim()) : isLocalFile ? !form.database.trim() : !form.host || (isInflux3 && !form.password.trim()) || (isOss && (!form.username.trim() || !form.password)))}
                 onClick={async () => {
                   await saveConnection({
                     ...form,

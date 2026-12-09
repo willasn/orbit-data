@@ -95,10 +95,16 @@ export default function DbTypeIcon({ type, size = 16 }: { type: Connection["db_t
   if (type === "sqlserver") return <SqlServerIcon size={size} />;
   if (type === "sqlite") return <SqliteIcon size={size} />;
 
-  const paths = Object.prototype.hasOwnProperty.call(DB_ICON, type) ? DB_ICON[type] : undefined;
+  // InfluxDB 3 沿用 InfluxDB 官方图标
+  const iconType = type === "influxdb3" ? "influxdb" : type;
+  const paths = Object.prototype.hasOwnProperty.call(DB_ICON, iconType) ? DB_ICON[iconType] : undefined;
   if (paths) {
+    // influxdb / prometheus / neo4j 的 path 为 24x24，其余多色 logo 为 128x128
+    const viewBox = iconType === "influxdb" || iconType === "prometheus" || iconType === "neo4j"
+      ? "0 0 24 24"
+      : "0 0 128 128";
     return (
-      <svg width={size} height={size} viewBox="0 0 128 128" role="img" aria-label={type}>
+      <svg width={size} height={size} viewBox={viewBox} role="img" aria-label={type}>
         {paths.map((p, i) => (
           <path key={i} fill={p.fill} d={p.d} />
         ))}
@@ -106,7 +112,7 @@ export default function DbTypeIcon({ type, size = 16 }: { type: Connection["db_t
     );
   }
 
-  const mono = Object.prototype.hasOwnProperty.call(SI_ICON, type) ? SI_ICON[type] : undefined;
+  const mono = Object.prototype.hasOwnProperty.call(SI_ICON, iconType) ? SI_ICON[iconType] : undefined;
   if (mono) {
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" role="img" aria-label={type}>

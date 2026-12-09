@@ -16,7 +16,11 @@ fn url(c: &Connection) -> Result<String, String> {
         format!(":{}@", urlencoding::encode(&c.password))
     };
     // TLS：启用时使用 rediss://，跳过校验通过 #insecure 片段声明
-    let scheme = if c.tls == Some(true) { "rediss" } else { "redis" };
+    let scheme = if c.tls == Some(true) {
+        "rediss"
+    } else {
+        "redis"
+    };
     let mut url = format!("{}://{}{}:{}/{}", scheme, auth, c.host, c.port, db);
     if c.tls == Some(true) && c.tls_skip_verify {
         url.push_str("#insecure");
@@ -45,14 +49,7 @@ fn fmt(v: &RVal, indent: usize) -> String {
         RVal::Array(items) | RVal::Set(items) => items
             .iter()
             .enumerate()
-            .map(|(i, item)| {
-                format!(
-                    "{}{}) {}",
-                    " ".repeat(indent),
-                    i + 1,
-                    fmt(item, indent + 4)
-                )
-            })
+            .map(|(i, item)| format!("{}{}) {}", " ".repeat(indent), i + 1, fmt(item, indent + 4)))
             .collect::<Vec<_>>()
             .join("\n"),
         RVal::Map(pairs) => pairs
@@ -185,12 +182,7 @@ async fn scan_items(
 fn pair_rows(items: Vec<String>) -> Vec<Vec<String>> {
     items
         .chunks(2)
-        .map(|pair| {
-            vec![
-                pair[0].clone(),
-                pair.get(1).cloned().unwrap_or_default(),
-            ]
-        })
+        .map(|pair| vec![pair[0].clone(), pair.get(1).cloned().unwrap_or_default()])
         .collect()
 }
 

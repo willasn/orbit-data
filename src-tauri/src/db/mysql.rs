@@ -108,10 +108,7 @@ pub async fn list_databases(c: &Connection) -> Result<Vec<String>, String> {
         .fetch_all(&pool)
         .await
         .map_err(|e| format!("获取数据库列表失败: {e}"))?;
-    Ok(rows
-        .iter()
-        .map(|r| metadata_text(r, 0))
-        .collect())
+    Ok(rows.iter().map(|r| metadata_text(r, 0)).collect())
 }
 
 pub async fn list_tables(c: &Connection, database: &str) -> Result<Vec<TableInfo>, String> {
@@ -204,21 +201,31 @@ pub async fn query(
         .unwrap_or_default();
     let columns: Vec<String> = rows
         .first()
-        .map(|r| indices.iter().map(|&i| r.columns()[i].name().to_string()).collect())
+        .map(|r| {
+            indices
+                .iter()
+                .map(|&i| r.columns()[i].name().to_string())
+                .collect()
+        })
         .unwrap_or_default();
     let mut out: Vec<Vec<serde_json::Value>> = Vec::new();
     for row in rows.iter().take(limit) {
-        out.push(indices.iter().map(|&i| {
-            if is_column_structure {
-                if row.try_get_raw(i).map(|v| v.is_null()).unwrap_or(true) {
-                    serde_json::Value::Null
-                } else {
-                    serde_json::json!(metadata_text(row, i))
-                }
-            } else {
-                cell(row, i)
-            }
-        }).collect());
+        out.push(
+            indices
+                .iter()
+                .map(|&i| {
+                    if is_column_structure {
+                        if row.try_get_raw(i).map(|v| v.is_null()).unwrap_or(true) {
+                            serde_json::Value::Null
+                        } else {
+                            serde_json::json!(metadata_text(row, i))
+                        }
+                    } else {
+                        cell(row, i)
+                    }
+                })
+                .collect(),
+        );
     }
     Ok(QueryResult {
         columns,
@@ -242,16 +249,29 @@ pub async fn update_rows(
     };
     let target = super::qualified_name(super::Quote::Backtick, &db, table);
     let pool = connect(c, database).await?;
-    let mut tx = pool.begin().await.map_err(|e| format!("开启事务失败: {e}"))?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| format!("开启事务失败: {e}"))?;
     let mut affected = 0usize;
     for row in rows {
-        let sql = super::update_statement("UPDATE", &target, "SET", row, super::Quote::Backtick, true)?;
+        let sql = super::update_statement(
+            "UPDATE",
+            &target,
+            "SET",
+            row,
+            super::Quote::Backtick,
+            true,
+            false,
+        )?;
         let result = sqlx::query(&sql)
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("更新失败: {e}"))?;
         affected += result.rows_affected() as usize;
     }
-    tx.commit().await.map_err(|e| format!("提交事务失败: {e}"))?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("提交事务失败: {e}"))?;
     Ok(affected)
 }

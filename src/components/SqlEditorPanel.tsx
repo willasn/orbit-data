@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FilePlus2, History, Maximize2, Minimize2, Play, Trash2, WandSparkles } from "lucide-react";
+import { FilePlus2, History, Maximize2, Minimize2, Play, Trash2, Upload, WandSparkles } from "lucide-react";
 import { useStore } from "../store";
 import { driverOf } from "../db/drivers";
 import { flushDrafts, getDraft, historyOf, pushHistory, removeHistoryEntry, saveDraft } from "../db/sqlEditorStorage";
@@ -90,6 +90,8 @@ export default function SqlEditorPanel({ mode = "pane" }: { mode?: "pane" | "mod
   const [lineHeights, setLineHeights] = useState<number[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<SqlHistoryEntry[]>([]);
+  /** InfluxDB 3 Line Protocol 时间戳精度 */
+  const [lpPrecision, setLpPrecision] = useState("ns");
   const taRef = useRef<HTMLTextAreaElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
@@ -111,7 +113,11 @@ export default function SqlEditorPanel({ mode = "pane" }: { mode?: "pane" | "mod
   const isSearch = queryLanguage === "elasticsearch";
   const isMilvus = queryLanguage === "milvus";
   const isMongo = queryLanguage === "mongodb";
+  const isCypher = queryLanguage === "cypher";
+  const isPromql = queryLanguage === "promql";
   const isSql = !!conn && driverOf(conn.db_type).caps.sql;
+  /** InfluxDB 3：SQL 只读，写入通过 Line Protocol */
+  const isInflux3 = conn?.db_type === "influxdb3";
 
   useEffect(() => {
     setLineCount(editorSql.split("\n").length);
@@ -132,7 +138,11 @@ export default function SqlEditorPanel({ mode = "pane" }: { mode?: "pane" | "mod
       ? `POST /v2/vectordb/entities/query\n${JSON.stringify({ collectionName: "your_collection", filter: "", outputFields: ["*"], limit: 100 }, null, 2)}`
       : isMongo
         ? JSON.stringify({ find: "your_collection", filter: {}, limit: 20 }, null, 2)
-        : ""));
+        : isCypher
+          ? "MATCH (n)\nRETURN n\nLIMIT 100"
+          : isPromql
+            ? "up"
+            : ""));
     setHistoryOpen(false);
   }, [conn?.id, mode]);
 
@@ -229,6 +239,14 @@ export default function SqlEditorPanel({ mode = "pane" }: { mode?: "pane" | "mod
       }
       return;
     }
+    if (isCypher) {
+      showToast("Cypher 查询暂不自动格式化");
+      return;
+    }
+    if (isPromql) {
+      showToast("PromQL 查询暂不自动格式化");
+      return;
+    }
     if (!isSearch && !isMilvus) {
       setEditorSql(formatSql(editorSql));
       return;
@@ -243,6 +261,22 @@ export default function SqlEditorPanel({ mode = "pane" }: { mode?: "pane" | "mod
     } catch {
       showToast("JSON 格式无效，无法格式化");
     }
+  };
+
+  /** InfluxDB 3：把编辑器内容作为 Line Protocol 写入当前数据库 */
+  const writeLineProtocol = async () => {
+    if (!conn) return;
+    const text = editorSql.trim();
+    if (!text) {
+      showToast("请输入 Line Protocol 数据");
+      return;
+    }
+    await useStore.getState().writeLineProtocol(
+      conn.id,
+      tree?.selectedDb || conn.database || "",
+      text,
+      lpPrecision,
+    );
   };
 
   if (!conn) {
@@ -267,7 +301,7 @@ export default function SqlEditorPanel({ mode = "pane" }: { mode?: "pane" | "mod
   return (
     <div className={`sql-panel sql-panel-${mode}`} ref={panelRef}>
       <div className="panel-header">
-        <span>{isMilvus ? "Milvus 查询控制台" : isMongo ? "MongoDB 控制台" : isSearch ? "ES 查询控制台" : isRedis ? "Redis 控制台" : "SQL 编辑器"}</span>
+        <span>{isMilvus ? "Milvus 查询控制台" : isMongo ? "MongoDB 控制台" : isCypher ? "Cypher 控制台" : isPromql ? "PromQL 控制台" : isSearch ? "ES 查询控制台" : isRedis ? "Redis 控制台" : isInflux3 ? "InfluxDB 3 控制台" : "SQL 编辑器"}</span>
         <div className="sql-header-right">
           <span className="header-badge">{conn.name}</span>
           <div className="sql-header-actions" ref={actionsRef}>
@@ -311,7 +345,7 @@ export default function SqlEditorPanel({ mode = "pane" }: { mode?: "pane" | "mod
               <option key={name} value={name}>{name}</option>
             ))}
           </select>
-        ) : !isRedis ? (
+        ) : !isRedis && !isPromql ? (
           <select
             className="db-select"
             value={tree?.selectedDb || conn.database}
@@ -323,13 +357,32 @@ export default function SqlEditorPanel({ mode = "pane" }: { mode?: "pane" | "mod
             ))}
           </select>
         ) : (
-          <span className="header-badge">Redis 命令模式</span>
+          <span className="header-badge">{isPromql ? "PromQL 只读" : "Redis 命令模式"}</span>
         )}
         <div className="sql-toolbar-actions">
+          {isInflux3 && (
+            <select
+              className="db-select"
+              value={lpPrecision}
+              title="Line Protocol 时间戳精度"
+              onChange={(e) => setLpPrecision(e.target.value)}
+            >
+              <option value="ns">ns · 纳秒</option>
+              <option value="us">us · 微秒</option>
+              <option value="ms">ms · 毫秒</option>
+              <option value="s">s · 秒</option>
+              <option value="auto">auto · 自动</option>
+            </select>
+          )}
           <button className="btn primary" onClick={() => runSql(editorSql)}>
-            <Play size={13} /> 运行
+            <Play size={13} /> {isInflux3 ? "运行 SQL" : isPromql ? "运行 PromQL" : "运行"}
           </button>
-          {!isRedis && (
+          {isInflux3 && (
+            <button className="btn" onClick={() => void writeLineProtocol()} title="把编辑器内容作为 Line Protocol 写入当前数据库">
+              <Upload size={13} /> 写入
+            </button>
+          )}
+          {!isRedis && !isInflux3 && !isPromql && (
             <button className="btn" onClick={formatEditor}>
               <WandSparkles size={13} /> 格式化
             </button>
@@ -366,7 +419,7 @@ export default function SqlEditorPanel({ mode = "pane" }: { mode?: "pane" | "mod
           }}
           onBlur={closeCompletion}
           spellCheck={false}
-          placeholder={isMilvus ? 'POST /v2/vectordb/entities/query\n{ "collectionName": "your_collection", "filter": "", "outputFields": ["*"], "limit": 100 }\n（⌘+Enter 运行）' : isMongo ? '{"find": "your_collection", "filter": {}, "limit": 20}\n或 db.your_collection.find({}).limit(20)\n（⌘+Enter 运行）' : isSearch ? 'POST /example-index/_search\n{ "query": { "match_all": {} }, "size": 20 }\n（只读查询，⌘+Enter 运行）' : isRedis ? "例如: GET mykey" : "SELECT * FROM …  (⌘+Enter 运行)"}
+          placeholder={isMilvus ? 'POST /v2/vectordb/entities/query\n{ "collectionName": "your_collection", "filter": "", "outputFields": ["*"], "limit": 100 }\n（⌘+Enter 运行）' : isMongo ? '{"find": "your_collection", "filter": {}, "limit": 20}\n或 db.your_collection.find({}).limit(20)\n（⌘+Enter 运行）' : isPromql ? 'up\nsum(rate(http_requests_total[5m])) by (job)\n（PromQL 只读，⌘+Enter 运行）' : isSearch ? 'POST /example-index/_search\n{ "query": { "match_all": {} }, "size": 20 }\n（只读查询，⌘+Enter 运行）' : isRedis ? "例如: GET mykey" : isInflux3 ? 'sensor,host=alpha temp=21.5 1700000000000000000\n（点击「写入」提交 Line Protocol；SQL 查询请点击「运行 SQL」）' : "SELECT * FROM …  (⌘+Enter 运行)"}
         />
       </div>
 

@@ -149,6 +149,8 @@ function buildAgentContext(
   if (tree?.selectedColumn) parts.push(`当前字段：${tree.selectedColumn}`);
   if (conn.db_type === "redis") parts.push("命令类型：单条 Redis 命令");
   else if (driver.queryLanguage === "milvus") parts.push("命令类型：Milvus REST v2 请求，首行为 POST /v2/vectordb/operation，换行后填写 JSON 对象；使用真实 collectionName 和标量 filter，不生成 SQL；展示可执行代码块时使用 milvus 语言标记。");
+  else if (driver.queryLanguage === "cypher") parts.push("命令类型：单条 Cypher 语句（Neo4j HTTP API），例如 MATCH (n:Person) RETURN n LIMIT 20；使用真实标签 / 关系名，不生成 SQL；展示可执行代码块时使用 cypher 语言标记。");
+  else if (driver.queryLanguage === "promql") parts.push("命令类型：单条 PromQL 查询（Prometheus HTTP API），例如 up 或 sum(rate(http_requests_total[5m])) by (job)；使用真实指标名与标签，不生成 SQL；PromQL 只读；展示可执行代码块时使用 promql 语言标记。");
   else if (driver.caps.mapping) parts.push("命令类型：Elasticsearch 请求");
   else parts.push("命令类型：SQL");
   parts.push("只读查询会直接执行；写入、修改、删除等操作会先请用户确认。");
@@ -365,9 +367,15 @@ export interface AskState extends AskOptions {
   resolve: (value: string | null) => void;
 }
 
+/** 设置弹窗栏目 */
+export type SettingsSection = "about" | "models" | "mcp" | "sync";
+
 interface Store {
   config: AppConfig | null;
-  view: "chat" | "settings";
+  /** 设置弹窗是否打开 */
+  settingsOpen: boolean;
+  /** 设置弹窗当前栏目，关闭后保留以便下次回到原栏目 */
+  settingsSection: SettingsSection;
   showLeft: boolean;
   leftWidth: number;
   dialogOpen: false | "new" | Connection;
@@ -399,7 +407,9 @@ interface Store {
 
   init: () => Promise<void>;
   showToast: (msg: string) => void;
-  setView: (v: "chat" | "settings") => void;
+  /** 打开设置弹窗；不传栏目时回到上次停留的栏目 */
+  openSettings: (section?: SettingsSection) => void;
+  closeSettings: () => void;
   togglePanel: (side: "left") => void;
   setPaneWidth: (side: "left", width: number) => void;
   setPaneActive: (paneId: string) => void;
@@ -436,6 +446,8 @@ interface Store {
   selectChatModel: (sessionId: string, modelId: string) => void;
 
   runSql: (sql: string) => Promise<void>;
+  /** InfluxDB 3：按 Line Protocol 写入数据点，成功返回 true */
+  writeLineProtocol: (connId: string, database: string, lines: string, precision?: string) => Promise<boolean>;
   /** 提交结果集单元格修改（按主键生成 UPDATE），成功返回 true */
   commitResultEdits: (tabId: string, rows: RowUpdate[]) => Promise<boolean>;
   /** 提交后按原 SQL 重新取数刷新结果标签页 */
@@ -747,7 +759,8 @@ async function driveAgentStep(sessionId: string): Promise<void> {
 
 export const useStore = create<Store>((set, get) => ({
   config: null,
-  view: "chat",
+  settingsOpen: false,
+  settingsSection: "about",
   showLeft: true,
   ...loadPanes(),
   dialogOpen: false,
@@ -801,7 +814,9 @@ export const useStore = create<Store>((set, get) => ({
     set({ toast: msg, toastTimer: setTimeout(() => set({ toast: "" }), 4000) });
   },
 
-  setView: (view) => set({ view }),
+  openSettings: (section) =>
+    set(section ? { settingsOpen: true, settingsSection: section } : { settingsOpen: true }),
+  closeSettings: () => set({ settingsOpen: false }),
   togglePanel: () => set({ showLeft: !get().showLeft }),
   setPaneWidth: (side, width) => {
     if (side !== "left") return;
@@ -1216,8 +1231,6 @@ export const useStore = create<Store>((set, get) => ({
         layout,
         activeTabId: tabId,
         activePaneId: findLeafByTab(layout, tabId)?.id ?? get().activePaneId,
-        // 结果标签页在中栏展示：确保中栏处于查询视图，避免"执行了却看不到结果"
-        view: "chat",
       });
       // 执行过的 SQL 一并归档到「历史会话」，带上连接 / 库 / 表 / 字段上下文，便于下次直接回带
       const driver = driverOf(conn.db_type);
@@ -1232,6 +1245,37 @@ export const useStore = create<Store>((set, get) => ({
       }
     } catch (e) {
       get().showToast(`执行失败: ${e}`);
+    }
+  },
+
+  writeLineProtocol: async (connId, database, lines, precision = "ns") => {
+    const conn = activeConn(get().config, connId);
+    if (!conn) {
+      get().showToast("连接已不存在");
+      return false;
+    }
+    const db = database || get().dbTree[connId]?.selectedDb || conn.database;
+    if (!db) {
+      get().showToast("请先选择 InfluxDB 3 数据库");
+      return false;
+    }
+    if (!get().connSessions[conn.id]) await get().connectDb(conn.id);
+    if (!get().connSessions[conn.id]) return false;
+    try {
+      const points = await api.influxdb3Write(conn, db, lines, precision);
+      get().showToast(`已写入 ${points} 个数据点`);
+      // 新 Measurement 才刷新列表，避免已有表写入后左栏展开状态被重置
+      const measurement = lines
+        .split("\n")
+        .map((line) => line.trim())
+        .find((line) => line && !line.startsWith("#"))
+        ?.split(/[,\s]/)[0] ?? "";
+      const known = get().dbTree[conn.id]?.tables?.some((t) => t.name === measurement);
+      if (!measurement || !known) await get().refreshTables(conn.id, db);
+      return true;
+    } catch (e) {
+      get().showToast(`写入失败: ${e}`);
+      return false;
     }
   },
 
@@ -1307,7 +1351,6 @@ export const useStore = create<Store>((set, get) => ({
         layout: placed.layout,
         activeTabId: tabId,
         activePaneId: placed.paneId,
-        view: "chat",
       });
     } catch (e) {
       get().showToast(`读取键失败: ${e}`);
@@ -1337,7 +1380,6 @@ export const useStore = create<Store>((set, get) => ({
       layout: nextLayout,
       activeTabId: chatTab.id,
       activePaneId: paneId,
-      view: "chat",
     });
     saveChats(sessions);
   },
@@ -1436,7 +1478,6 @@ export const useStore = create<Store>((set, get) => ({
       layout: nextLayout,
       activeTabId: chatTab.id,
       activePaneId: findLeafByTab(nextLayout, chatTab.id)?.id ?? "pane-chat",
-      view: "chat",
     });
     saveChats([session]);
   },
@@ -1463,7 +1504,7 @@ export const useStore = create<Store>((set, get) => ({
         paneId = layout.id;
       }
       set({ tabs: [...get().tabs, tab], layout, activeTabId: id, activePaneId: paneId,
-        activeConnId: connId, view: "chat" });
+        activeConnId: connId });
       return;
     }
     set({
@@ -1472,7 +1513,6 @@ export const useStore = create<Store>((set, get) => ({
       activeTabId: id,
       activePaneId: paneId || get().activePaneId,
       activeConnId: connId,
-      view: "chat",
     });
   },
 
@@ -1509,7 +1549,6 @@ export const useStore = create<Store>((set, get) => ({
       activeTabId: id,
       activePaneId: paneId || get().activePaneId,
       activeConnId: connId,
-      view: "chat",
     });
   },
 
@@ -1534,7 +1573,7 @@ export const useStore = create<Store>((set, get) => ({
       set({ tabs: [...tabs, tab] });
     }
     const paneId = findLeafByTab(nextLayout, tabId)?.id ?? get().activePaneId;
-    set({ layout: nextLayout, activeTabId: tabId, activePaneId: paneId, view: "chat" });
+    set({ layout: nextLayout, activeTabId: tabId, activePaneId: paneId });
 
     // 历史会话回带关联的连接 / 库 / 表
     const ctx = session.context;
@@ -1574,7 +1613,6 @@ export const useStore = create<Store>((set, get) => ({
       layout,
       activeTabId,
       activePaneId: findLeafByTab(layout, activeTabId)?.id ?? get().activePaneId,
-      view: "chat",
       ...(tab && (tab.kind === "messaging" || tab.kind === "storage") ? { activeConnId: tab.connId } : {}),
     });
   },
@@ -1595,7 +1633,7 @@ export const useStore = create<Store>((set, get) => ({
         : config.models[0]?.id;
     if (!modelId) {
       get().showToast("请先在设置中配置 AI 模型");
-      set({ view: "settings" });
+      set({ settingsOpen: true, settingsSection: "models" });
       return;
     }
     const conn = activeConn(config, activeConnId) || null;
@@ -1771,7 +1809,6 @@ export const useStore = create<Store>((set, get) => ({
       layout: placed.layout,
       activeTabId: tabId,
       activePaneId: placed.paneId,
-      view: "chat",
     });
   },
 }));

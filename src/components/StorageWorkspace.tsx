@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Folder, File as FileIcon, HardDrive, Loader2, RefreshCw, Trash2, Upload } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Folder, File as FileIcon, HardDrive, Loader2, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
 import { useStore } from "../store";
@@ -75,7 +75,7 @@ function toIso(local: string) {
 export function StorageWorkspace({ connId, initialBucket = "" }: { connId: string; initialBucket?: string }) {
   const connection = useStore((s) => s.config?.connections.find((c) => c.id === connId));
   const session = useStore((s) => s.connSessions[connId]);
-  const view = useStore((s) => s.view);
+  const settingsOpen = useStore((s) => s.settingsOpen);
   const dialog = useStore((s) => s.dialogOpen);
   const activeTabId = useStore((s) => s.activeTabId);
 
@@ -112,7 +112,7 @@ export function StorageWorkspace({ connId, initialBucket = "" }: { connId: strin
   const bucketRef = useRef(bucket);
   bucketRef.current = bucket;
 
-  const available = !!connection && !!session && view === "chat" &&
+  const available = !!connection && !!session && !settingsOpen &&
     !(dialog && typeof dialog === "object" && dialog.id === connId);
 
   const fail = useCallback((e: unknown) => setError(errText(e)), []);
@@ -312,6 +312,68 @@ export function StorageWorkspace({ connId, initialBucket = "" }: { connId: strin
     );
   }
 
+  async function createBucket() {
+    if (!available) return;
+    const input = await useStore.getState().askText({
+      title: "新建 Bucket",
+      message: "Bucket 名称需为 3–63 个字符，仅含小写字母、数字、点和短横线，且以字母或数字开头结尾。",
+      placeholder: "my-bucket",
+      confirmText: "创建",
+    });
+    if (input === null) return;
+    const name = input.trim();
+    if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(name)) {
+      setError("Bucket 名称不合法：需 3–63 字符，仅含小写字母、数字、点和短横线");
+      return;
+    }
+    setBusy((n) => n + 1);
+    setError("");
+    try {
+      await api.ossRequest(connId, { action: "create_bucket", bucket: name });
+      setBuckets((cur) => (cur.includes(name) ? cur : [...cur, name].sort()));
+      setBucket(name);
+      setNotice(`已创建 Bucket「${name}」`);
+      await loadBuckets();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy((n) => Math.max(0, n - 1));
+    }
+  }
+
+  async function dropBucket() {
+    if (!available || !bucket) return;
+    const input = await useStore.getState().askText({
+      title: "删除 Bucket",
+      message: "只有空 Bucket 才能删除；该操作不可撤销。请输入 Bucket 名称确认。",
+      placeholder: bucket,
+      expect: bucket,
+      confirmText: "删除",
+      danger: true,
+    });
+    if (input === null) return;
+    if (input !== bucket) {
+      setError("Bucket 名称不匹配，已取消删除");
+      return;
+    }
+    setBusy((n) => n + 1);
+    setError("");
+    try {
+      await api.ossRequest(connId, { action: "delete_bucket", bucket });
+      setNotice(`已删除 Bucket「${bucket}」`);
+      setBuckets((cur) => cur.filter((b) => b !== bucket));
+      setBucket("");
+      setObjects([]);
+      setTotal(0);
+      setLoadedOnce(false);
+      await loadBuckets();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy((n) => Math.max(0, n - 1));
+    }
+  }
+
   async function upload() {
     if (!available || !bucket) return;
     const picked = await openDialog({ multiple: true, directory: false, title: "选择要上传的文件" });
@@ -428,11 +490,17 @@ export function StorageWorkspace({ connId, initialBucket = "" }: { connId: strin
           {!buckets.length && <option value="">暂无 Bucket</option>}
           {buckets.map((b) => <option key={b} value={b}>{b}</option>)}
         </select>
+        <button disabled={disabled} onClick={() => void createBucket()} title="新建 Bucket">
+          <Plus size={13} />新建 Bucket
+        </button>
         <button disabled={disabled || !bucket} onClick={() => { void loadPage(page, true); }}>
           <RefreshCw size={13} />刷新
         </button>
         <button className="primary" disabled={disabled || !bucket} onClick={() => void upload()}>
           <Upload size={13} />上传文件
+        </button>
+        <button className="danger" disabled={disabled || !bucket} onClick={() => void dropBucket()} title="删除当前 Bucket">
+          <Trash2 size={13} />删除 Bucket
         </button>
       </header>
 

@@ -152,8 +152,8 @@ fn read_remote_payload(repo: &Repository, oid: Oid) -> Result<Option<SyncPayload
     let blob = object
         .as_blob()
         .ok_or_else(|| "远程同步文件格式错误".to_string())?;
-    let text = std::str::from_utf8(blob.content())
-        .map_err(|e| format!("远程同步文件编码错误: {e}"))?;
+    let text =
+        std::str::from_utf8(blob.content()).map_err(|e| format!("远程同步文件编码错误: {e}"))?;
     serde_json::from_str(text)
         .map(Some)
         .map_err(|e| format!("解析远程同步文件失败: {e}"))
@@ -240,7 +240,11 @@ fn merge(
 }
 
 /// 以远程分支为基线写入同步文件，提交并推送（分支不存在时新建）
-fn commit_and_push(repo: &Repository, sync: &SyncConfig, payload: &SyncPayload) -> Result<(), String> {
+fn commit_and_push(
+    repo: &Repository,
+    sync: &SyncConfig,
+    payload: &SyncPayload,
+) -> Result<(), String> {
     let branch = branch_name(sync);
     let refname = format!("refs/heads/{branch}");
     let remote_ref = format!("refs/remotes/{REMOTE}/{branch}");
@@ -274,7 +278,9 @@ fn commit_and_push(repo: &Repository, sync: &SyncConfig, payload: &SyncPayload) 
     index
         .add_path(Path::new(SYNC_FILE))
         .map_err(|e| format!("添加同步文件失败: {e}"))?;
-    index.write().map_err(|e| format!("写入同步索引失败: {e}"))?;
+    index
+        .write()
+        .map_err(|e| format!("写入同步索引失败: {e}"))?;
     let tree_id = index
         .write_tree()
         .map_err(|e| format!("写入同步目录树失败: {e}"))?;
@@ -329,8 +335,7 @@ pub fn test(sync: &SyncConfig) -> Result<String, String> {
     fs::create_dir_all(&dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
 
     let result = (|| -> Result<String, String> {
-        let repo =
-            Repository::init(&dir).map_err(|e| format!("初始化临时仓库失败: {e}"))?;
+        let repo = Repository::init(&dir).map_err(|e| format!("初始化临时仓库失败: {e}"))?;
         let mut remote = repo
             .remote_anonymous(sync.remote_url.trim())
             .map_err(|e| format!("远程地址无效: {e}"))?;
@@ -425,7 +430,8 @@ mod tests {
 
     #[test]
     fn sync_flow_creates_branch_merges_and_detects_conflicts() {
-        let base = std::env::temp_dir().join(format!("orbit-data-sync-flow-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("orbit-data-sync-flow-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let remote_dir = base.join("remote.git");
         let work = base.join("work");

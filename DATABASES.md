@@ -2,6 +2,7 @@
 
 > 更新日期: 2026-11-19 · 版本: v0.1.13 · 新增 **S3 / R2**（S3 兼容对象存储，SigV4，v0.1.13 通过编译与类型检查，真实 Bucket 联调待进行）；自 v0.1.7 以来新增四个 ✅：**Milvus**（v0.1.9，2026-11-16 TLS 真实环境联调通过）、**MongoDB**（2026-11-13 真实环境联调通过）、**MQTT**（v0.1.7，2026-11-15 私有 Broker 全功能回归 16 项通过）、**SQLite**（v0.1.11，2026-11-16 `cargo test` 通过 + 演示库验证）；其余登记保持不变
 > 本文件是「哪些数据库能用、用到什么程度」的唯一清单。能力位与菜单设计见 [CONTEXT_MENU.md](./CONTEXT_MENU.md)，功能进度见 [FEATURE.md](./FEATURE.md)。
+> 2026-12-08 新增 **InfluxDB 3**（HTTP SQL / `apiv3_` Token 认证 / Line Protocol 写入；`cargo test` 11 项与真实环境联调通过，测试连接与 `orbit_test` 数据已保留）。
 > 各连接类型的长期说明（配置、层级、界面操作、安全与测试）按类型拆分到 [docs/data-sources/](./docs/data-sources/)，当前已建立 [阿里云 OSS](./docs/data-sources/aliyun-oss.md) 与 [ClickHouse](./docs/data-sources/clickhouse.md)；后续新增类型在同一目录按 `<db_type>.md` 补充。
 
 ## 一、支持状态图例
@@ -21,27 +22,27 @@
 | ② 新建连接入口 | `src/components/ConnectionDialog.tsx` 的 `TYPE_META` | 界面上选不到该类型 |
 | ③ 能力注册表 / 菜单 | `src/db/drivers.ts`、`src/db/menuItems.ts` | 菜单文案与操作集不对 |
 
-三者必须都齐才算已支持。当前 ①②③ 齐全的类型共 13 种：MySQL / PostgreSQL / SQL Server / ClickHouse / SQLite / Redis / MongoDB / Elasticsearch / Milvus / Kafka / MQTT / 阿里云 OSS / S3（R2 / MinIO 等）。其中 Elasticsearch 限定只读浏览与查询；SQL Server 与 Kafka 的真实环境 / 集群验收仍待进行；ClickHouse（26.8）、Milvus（TLS）、MongoDB（TLS）、MQTT（私有 Broker）已完成真实环境联调。
+三者必须都齐才算已支持。当前 ①②③ 齐全的类型共 15 种：MySQL / PostgreSQL / SQL Server / ClickHouse / InfluxDB 3 / SQLite / Redis / MongoDB / Elasticsearch / Milvus / Kafka / MQTT / 阿里云 OSS / S3（R2 / MinIO 等）/ RustFS。其中 Elasticsearch 限定只读浏览与查询；SQL Server 与 Kafka 的真实环境 / 集群验收仍待进行；ClickHouse（26.8）、Milvus（TLS）、MongoDB（TLS）、MQTT（私有 Broker）已完成真实环境联调。
 
 ---
 
 ## 二、总览（按大类）
 
-按 `src/db/drivers.ts` 的 `DRIVER_LIST` 实际计数：**40 种、9 大类**（不含未知类型兜底；RabbitMQ / RocketMQ / Pulsar 未注册）。Kafka 代码已完成并通过编译检查，仍单独计入「待集群验收」列，避免将编译通过误视为真实集群验收通过。
+按 `src/db/drivers.ts` 的 `DRIVER_LIST` 实际计数：**42 种、9 大类**（不含未知类型兜底；RabbitMQ / RocketMQ / Pulsar 未注册）。Kafka 代码已完成并通过编译检查，仍单独计入「待集群验收」列，避免将编译通过误视为真实集群验收通过。
 另登记 6 种国产 / 信创数据库：达梦 DM、人大金仓 Kingbase、南大通用 GBase、神舟通用 Oscar（信创四大）以及 PolarDB、openGauss —— 均为仅注册或协议兼容，详见 [3.11](#311-国产--信创数据库暂无后端连接器)。
 
 | 大类 `kind` | 已支持 | 协议兼容（未验证） | 已注册待实现 | 实现中 / 待验收 | 小计 |
 |---|---|---|---|---|---|
-| `sql` 关系型 / OLAP / 文件型 | 5 | 7 | 9 | 0 | 21 |
+| `sql` 关系型 / OLAP / 文件型 | 6 | 7 | 9 | 0 | 22 |
 | `kv` 键值缓存 | 1 | 2 | 1 | 0 | 4 |
 | `doc` 文档 | 1 | 0 | 0 | 0 | 1 |
 | `vector` 向量 | 1 | 0 | 1 | 0 | 2 |
 | `search` 全文检索 | 1 | 0 | 1 | 0 | 2 |
 | `ts` 时序 | 0 | 1 | 3 | 0 | 4 |
-| `graph` 图 | 0 | 0 | 2 | 0 | 2 |
+| `graph` 图 | 1 | 0 | 1 | 0 | 2 |
 | `messaging` 消息流 / 消息队列 | 1 | 0 | 0 | 1 | 2 |
-| `storage` 对象存储 | 2 | 0 | 0 | 0 | 2 |
-| **合计** | **12** | **10** | **17** | **1** | **40** |
+| `storage` 对象存储 | 3 | 0 | 0 | 0 | 3 |
+| **合计** | **15** | **10** | **16** | **1** | **42** |
 
 ---
 
@@ -75,6 +76,7 @@
 | 类型 | 标签 | 默认端口 | 后端 | 入口 | 菜单 | 状态 | 说明 |
 |---|---|---|---|---|---|---|---|
 | `clickhouse` | ClickHouse | 8123 | ✅ | ✅ | ✅ | ✅ | HTTP 接口（HTTPS 常用 8443，原生 TCP 9000 不支持）；`system.databases` / `system.tables` / `system.columns`，建库与 Engine + ORDER BY 建表设计器已实现；已在 26.8 真实环境完成连接、对象树、查询与建表写入冒烟 |
+| `influxdb3` | InfluxDB 3 | 8181 | ✅ | ✅ | ✅ | ✅ | HTTP SQL（DataFusion，`/api/v3/query_sql`）+ Line Protocol 写入（`/api/v3/write_lp`）；`apiv3_` Token 认证；数据库 → Measurement → time / tag / field；SELECT / SHOW / EXPLAIN、预览、计数、SELECT 模板，编辑器「写入」提交 LP（精度可切换）；展示分类为时序（`category: ts`），菜单复用 SQL 骨架；SQL DDL / DML 由 Core 禁用。已在 InfluxDB 3 Core 3.12.3 真实环境联调（2026-12-08） |
 | `doris` | Doris | 9030 | — | — | ✅ | 🔵 | MySQL 线协议 9030，未适配元数据方言 |
 | `starrocks` | StarRocks | 9030 | — | — | ✅ | 🔵 | 同上 |
 | `hive` | Hive | 10000 | — | — | ✅ | 🔵 | 只读定位（`caps.write: false`） |
@@ -122,14 +124,14 @@
 |---|---|---|---|---|---|---|---|
 | `influxdb` | InfluxDB | 8086 | — | — | ✅ | 🔵 | Bucket → Measurement → field/tag key；`timeRange / retention` 待落地 |
 | `tdengine` | TDengine | 6030 | — | — | ✅ | 🔵 | 数据库 → 超级表 / 子表 → column / tag |
-| `prometheus` | Prometheus | 9090 | — | — | ✅ | 🔵 | 无库层，指标 metric → label；只读 |
+| `prometheus` | Prometheus | 9090 | reqwest（HTTP API / PromQL） | ✅ | ✅ | ✅ | 无库层，指标 metric → label；`/api/v1/label/__name__/values` 列指标、`/api/v1/labels` 列标签；PromQL `GET /api/v1/query` 只读查询，vector / matrix / scalar 结果展开为表格；Basic Auth 或单密码 Bearer Token；HTTP / HTTPS 与跳过证书校验 |
 | `questdb` | QuestDB | 8812 | — | — | ✅ | 🟡 | PG 线协议 8812，可选 PostgreSQL 类型连接（未验证）；`caps.databases: false` |
 
 ### 3.9 `graph` — 图
 
 | 类型 | 标签 | 默认端口 | 后端 | 入口 | 菜单 | 状态 | 说明 |
 |---|---|---|---|---|---|---|---|
-| `neo4j` | Neo4j | 7687 | — | — | ✅ | 🔵 | 数据库 → 标签 → property；Cypher 控制台待落地 |
+| `neo4j` | Neo4j | 7474 | reqwest（HTTP API / Cypher `POST /db/{db}/tx/commit`） | ✅ | ✅ | 🟡 | 数据库 → 节点标签 / 关系类型 → property；Cypher 控制台、图概览、预览 / 统计 / Schema 已落地；子图可视化待实现 |
 | `nebula` | NebulaGraph | 9669 | — | — | ✅ | 🔵 | Space → Tag / Edge → property；nGQL 待落地 |
 
 ---
@@ -182,6 +184,7 @@ Kafka 本版本已实现功能（前后端编译检查通过，真实集群验�
 |---|---|---|---|---|---|---|---|
 | `aliyun_oss` | 阿里云 OSS | 443 | ✅ | ✅ | ✅ | ✅ | Endpoint + AK/Secret + 可选 STS；连接 → Bucket；对象在独立工作区浏览，支持前缀分页、名称 / 时间正倒序、上传下载删除与临时下载地址；不执行 SQL |
 | `s3` | S3 / R2 | 443 | ✅ | ✅ | ✅ | ✅ | AWS SigV4；Endpoint + Region + Path Style + AK/Secret + 可选 Session Token；覆盖 Cloudflare R2（Region `auto`）、AWS S3、MinIO、腾讯 COS；其余交互与 OSS 共用对象工作区；不执行 SQL；真实 Bucket 联调待进行 |
+| `rustfs` | RustFS | 9000 | ✅ | ✅ | ✅ | ✅ | RustFS 是 S3 兼容的自建对象存储；默认 http + path-style + Region `us-east-1`；复用 S3 SigV4 后端与对象工作区，新增 Bucket 创建 / 删除；真实环境端到端联调通过（2026-12-08） |
 
 详细说明（配置字段、权限要求、交互、排序限制、测试清单）见 [docs/data-sources/aliyun-oss.md](./docs/data-sources/aliyun-oss.md)。
 
@@ -194,15 +197,15 @@ Kafka 本版本已实现功能（前后端编译检查通过，真实集群验�
 | 能力 | 已落地 | 未落地（`planned`） |
 |---|---|---|
 | 连接测试 / 保存 / 编辑 / 删除 / 分组 | ✅ | — |
-| 对象树：库 → 表/视图/键 → 列 | ✅ MySQL / PG / SQL Server / ClickHouse / SQLite / Redis / MongoDB / Elasticsearch / Milvus / Kafka / MQTT / OSS（各按类型实际层级） | 其余类型 |
-| 查询执行 + 结果表格 + 图表 | ✅ MySQL / PG / SQL Server（待验收）/ ClickHouse / SQLite；MongoDB / Milvus / ES 走控制台命令 | Redis 走命令结果表格 |
-| 控制台模式 `console` | ✅ Redis / MongoDB / Milvus / Elasticsearch | InfluxDB / Prometheus / Neo4j / Nebula |
+| 对象树：库 → 表/视图/键 → 列 | ✅ MySQL / PG / SQL Server / ClickHouse / SQLite / Redis / MongoDB / Elasticsearch / Milvus / Prometheus（指标 → 标签）/ Kafka / MQTT / OSS（各按类型实际层级） | 其余类型 |
+| 查询执行 + 结果表格 + 图表 | ✅ MySQL / PG / SQL Server（待验收）/ ClickHouse / SQLite / Neo4j（Cypher）/ Prometheus（PromQL）；MongoDB / Milvus / ES 走控制台命令 | Redis 走命令结果表格 |
+| 控制台模式 `console` | ✅ Redis / MongoDB / Milvus / Elasticsearch / Neo4j（Cypher）/ Prometheus（PromQL） | InfluxDB / Nebula |
 | 预览前 100 行、查看结构、SELECT 模板、EXPLAIN、行计数 | ✅ MySQL / PG / SQL Server / ClickHouse / SQLite（`sql` 大类共用实现，SQL 按方言生成） | 其余 SQL 类型因无连接器不可用 |
 | 查看 / 导出 DDL `ddl` | ✅ MySQL（含视图）；查看结构：PG（information_schema）/ SQLite（`pragma_table_info()`） | 导出 DDL 仍灰显；Oracle 等方言 |
 | 新建数据库 / 新建表 `write` | ✅ MySQL / PG / ClickHouse（Engine + ORDER BY 建表设计器）/ Milvus（建库与 Quick Setup 建集合） | 其余类型 |
 | 删除库 / 清空库 | ✅ MySQL / PG / Redis / Milvus（删库 / 删集合，需名称确认） | 其余大类 |
 | KV 查看值 / TTL / 重命名 / 持久化 / 删除键 `ttl` `keyTypes` | ✅ Redis | Memcached |
-| 列统计 `stats` | ⚪ 菜单灰显 | 全部类型 |
+| 统计 `stats` | ✅ Neo4j（图概览：节点 / 边数量与标签 / 关系分布）、标签 / 关系统计 | 其余类型 |
 | 分区 `partition` / 物化视图 `mv` / 索引 `index` | ✅ 索引查看：MySQL 系 / PG / SQL Server / SQLite（`PRAGMA index_list`）；分区信息：ClickHouse（`system.parts`）；Milvus 索引 / 分区列表 | 物化视图；Doris / StarRocks / Hive 分区（无连接器） |
 | 导出 CSV / DDL | ⚪ 菜单灰显 | 全部类型 |
 | 聚合管道 `aggregate` / 字段采样 `sample` | ✅ MongoDB | 其余文档型 |
