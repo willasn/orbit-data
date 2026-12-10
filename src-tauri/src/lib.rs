@@ -3,6 +3,7 @@ mod config;
 mod db;
 mod gitsync;
 mod mcp;
+mod transfer;
 mod update;
 
 use config::{AppConfig, ConfigStore, Connection, ModelConfig};
@@ -420,6 +421,36 @@ fn save_sync_config(
     Ok(cfg)
 }
 
+/// 导出全部连接与配置到用户选择的文件
+#[tauri::command]
+fn export_config(
+    state: tauri::State<ConfigStore>,
+    path: String,
+) -> Result<transfer::TransferOutcome, String> {
+    let cfg = state.read()?;
+    transfer::export(&cfg, std::path::Path::new(&path))
+}
+
+/// 从备份文件导入并覆盖全部连接与配置；同步清理旧连接会话
+#[tauri::command]
+async fn import_config(
+    state: tauri::State<'_, ConfigStore>,
+    sessions: tauri::State<'_, db::session::SessionStore>,
+    mqtt: tauri::State<'_, db::mqtt::MqttManager>,
+    runtime: tauri::State<'_, mcp::McpRuntime>,
+    path: String,
+) -> Result<transfer::TransferOutcome, String> {
+    let (cfg, outcome) = transfer::import(std::path::Path::new(&path))?;
+    for id in sessions.snapshot().into_keys().collect::<Vec<_>>() {
+        sessions.remove(&id);
+        mqtt.disconnect(&id);
+    }
+    state.write(&cfg)?;
+    // 服务运行中时按导入的端口 / Token 重启，避免继续使用旧配置
+    let _ = mcp::restart(state.inner().clone(), runtime.inner().clone()).await;
+    Ok(outcome)
+}
+
 #[tauri::command]
 fn sync_test(sync: config::SyncConfig) -> Result<String, String> {
     gitsync::test(&sync)
@@ -512,6 +543,8 @@ pub fn run() {
             save_sync_config,
             sync_test,
             sync_now,
+            export_config,
+            import_config,
             mcp::mcp_status,
             mcp::mcp_start,
             mcp::mcp_stop,

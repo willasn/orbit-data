@@ -5,6 +5,7 @@ import type {
   AppConfig,
   ChatMessage,
   ColumnInfo,
+  ConfigTransferResult,
   Connection,
   KafkaRequest,
   McpStatus,
@@ -115,6 +116,13 @@ export const api = {
   /** 单键同步；resolution 为空时遇到冲突返回 needs_choice */
   syncNow: (resolution?: "remote" | "local") =>
     invoke<SyncOutcome>("sync_now", { resolution: resolution ?? null }),
+
+  /** 导出全部连接与配置到指定文件 */
+  exportConfig: (path: string) =>
+    invoke<ConfigTransferResult>("export_config", { path }),
+  /** 从备份文件导入并覆盖全部连接与配置 */
+  importConfig: (path: string) =>
+    invoke<ConfigTransferResult>("import_config", { path }),
 
   /** MCP 服务状态（包含实际监听端口与 Token） */
   mcpStatus: () => invoke<McpStatus>("mcp_status"),

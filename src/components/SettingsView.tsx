@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
-import { Plus, Trash2, Star, RefreshCw, Save, Zap, GitBranch, Bot, Check, Info, Mail, Server, Copy, KeyRound, Eye, EyeOff, Power, X, type LucideIcon } from "lucide-react";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { Plus, Trash2, Star, RefreshCw, Save, Zap, GitBranch, Bot, Archive, Download, Upload, Check, Info, Mail, Server, Copy, KeyRound, Eye, EyeOff, Power, X, type LucideIcon } from "lucide-react";
 import { api } from "../api";
 import { useStore, type SettingsSection } from "../store";
 import { AUTO_CHECK_UPDATE_KEY } from "./AutoUpdateBanner";
@@ -40,6 +41,7 @@ const SETTINGS_SECTIONS: { key: SettingsSection; label: string; icon: LucideIcon
   { key: "models", label: "AI 模型", icon: Bot },
   { key: "mcp", label: "MCP 服务", icon: Server },
   { key: "sync", label: "Git 同步", icon: GitBranch },
+  { key: "transfer", label: "配置备份", icon: Archive },
 ];
 
 export default function SettingsView() {
@@ -49,6 +51,7 @@ export default function SettingsView() {
   const [syncForm, setSyncForm] = useState<SyncConfig>(() => config?.sync ?? blankSync());
   const [testedKey, setTestedKey] = useState("");
   const [status, setStatus] = useState("");
+  const [transferStatus, setTransferStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState("");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
@@ -186,6 +189,64 @@ export default function SettingsView() {
       await init();
     } catch (e) {
       setStatus(`${e}`);
+      showToast(`${e}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const exportAll = async () => {
+    setBusy(true);
+    setTransferStatus("");
+    try {
+      const path = await saveDialog({
+        title: "导出全部连接与配置",
+        defaultPath: `orbit-data-config-${new Date().toISOString().slice(0, 10)}.json`,
+        filters: [{ name: "JSON", extensions: ["json"] }],
+      });
+      if (!path) return;
+      const result = await api.exportConfig(path);
+      const message = `已导出 ${result.connections} 个连接、${result.models} 个 AI 模型`;
+      setTransferStatus(`${message}\n${path}`);
+      showToast(message);
+    } catch (e) {
+      showToast(`${e}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const importAll = async () => {
+    setBusy(true);
+    setTransferStatus("");
+    try {
+      const selected = await openDialog({
+        title: "选择配置备份文件",
+        multiple: false,
+        directory: false,
+        filters: [{ name: "JSON", extensions: ["json"] }],
+      });
+      const path = Array.isArray(selected) ? selected[0] : selected;
+      if (!path) return;
+      const ok = await askConfirm({
+        title: "覆盖导入配置",
+        message:
+          "导入会用备份文件覆盖当前全部连接与配置（包括 AI 模型、Git 同步与 MCP 设置），且无法撤销。建议先导出当前配置作为备份。",
+        confirmText: "覆盖导入",
+        danger: true,
+      });
+      if (!ok) return;
+      const result = await api.importConfig(path);
+      await init();
+      useStore.getState().pruneStaleConnections();
+      void api.mcpStatus().then((next) => {
+        setMcp(next);
+        setMcpPort(String(next.port));
+      }).catch(() => {});
+      const message = `已导入 ${result.connections} 个连接、${result.models} 个 AI 模型`;
+      setTransferStatus(`${message}\n${path}`);
+      showToast(message);
+    } catch (e) {
       showToast(`${e}`);
     } finally {
       setBusy(false);
@@ -414,7 +475,7 @@ export default function SettingsView() {
             <div className="settings-content">
             <div className="settings-intro">
               <h1>偏好设置</h1>
-              <p>管理应用更新、AI 模型、MCP 服务与多设备配置同步</p>
+              <p>管理应用更新、AI 模型、MCP 服务、配置备份与多设备配置同步</p>
             </div>
         {settingsSection === "about" && (
         <section className="settings-card about-card">
@@ -682,6 +743,26 @@ export default function SettingsView() {
             </button>
           </div>
           {status && <pre className="sync-status">{status}</pre>}
+        </section>
+        )}
+        {settingsSection === "transfer" && (
+        <section className="settings-card">
+          <div className="card-title">
+            <span className="card-title-label"><span className="settings-icon"><Archive size={18} /></span>配置备份</span>
+          </div>
+          <p className="card-desc">
+            将全部数据库连接、AI 模型、Git 同步与 MCP 设置导出为单个 JSON 文件，用于备份或迁移到其他设备。
+            文件包含明文密码与访问令牌，请妥善保管，不要上传到公开位置。
+          </p>
+          <div className="sync-actions">
+            <button className="btn primary" disabled={busy} onClick={() => void exportAll()}>
+              <Download size={13} /> 导出全部配置
+            </button>
+            <button className="btn" disabled={busy} onClick={() => void importAll()}>
+              <Upload size={13} /> 从备份导入
+            </button>
+          </div>
+          {transferStatus && <pre className="sync-status">{transferStatus}</pre>}
         </section>
         )}
             </div>

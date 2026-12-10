@@ -137,6 +137,12 @@ export interface SyncOutcome {
   conflicts: SyncConflict[];
 }
 
+/** 本地配置导入 / 导出结果 */
+export interface ConfigTransferResult {
+  connections: number;
+  models: number;
+}
+
 /** 内置 MCP 服务配置 */
 export interface McpConfig {
   enabled: boolean;

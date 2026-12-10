@@ -188,6 +188,15 @@ async fn shutdown(runtime: &McpRuntime) {
     }
 }
 
+/// 配置被整体替换后按最新配置重启；服务未运行时不做任何事
+pub async fn restart(config: ConfigStore, runtime: McpRuntime) -> Result<(), String> {
+    if runtime.running_port().is_none() {
+        return Ok(());
+    }
+    shutdown(&runtime).await;
+    start(config, runtime).await.map(|_| ())
+}
+
 /// 应用启动时按上次运行状态自动拉起服务
 pub async fn autostart(config: ConfigStore, runtime: McpRuntime) {
     if config.read().map(|c| c.mcp.enabled).unwrap_or(false) {

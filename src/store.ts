@@ -368,7 +368,7 @@ export interface AskState extends AskOptions {
 }
 
 /** 设置弹窗栏目 */
-export type SettingsSection = "about" | "models" | "mcp" | "sync";
+export type SettingsSection = "about" | "models" | "mcp" | "sync" | "transfer";
 
 interface Store {
   config: AppConfig | null;
@@ -433,6 +433,8 @@ interface Store {
 
   saveConnection: (conn: Connection) => Promise<void>;
   removeConnection: (id: string) => Promise<void>;
+  /** 配置整体导入后清理已不存在连接的相关标签、树缓存与选中态 */
+  pruneStaleConnections: () => void;
   connectDb: (id: string) => Promise<void>;
   disconnectDb: (id: string) => Promise<void>;
   toggleGroup: (group: string) => void;
@@ -948,6 +950,21 @@ export const useStore = create<Store>((set, get) => ({
     } catch (e) {
       get().showToast(`删除失败: ${e}`);
     }
+  },
+
+  pruneStaleConnections: () => {
+    const { config, tabs, dbTree, connSessions, activeConnId, closeTab } = get();
+    const ids = new Set((config?.connections ?? []).map((c) => c.id));
+    tabs
+      .filter((t) => "connId" in t && !ids.has(t.connId))
+      .forEach((t) => closeTab(t.id));
+    set({
+      dbTree: Object.fromEntries(Object.entries(dbTree).filter(([id]) => ids.has(id))),
+      connSessions: Object.fromEntries(
+        Object.entries(connSessions).filter(([id]) => ids.has(id))
+      ),
+      activeConnId: ids.has(activeConnId) ? activeConnId : "",
+    });
   },
 
   /** 建立连接:真实握手验证一次,成功后左栏显示「已连接」 */
