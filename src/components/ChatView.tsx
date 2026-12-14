@@ -6,7 +6,7 @@ import {
 import { useStore } from "../store";
 import { driverOf } from "../db/drivers";
 import { getDraft, saveDraft } from "../db/sqlEditorStorage";
-import type { ChatMessage, QueryResult, Tab } from "../types";
+import type { CellValue, ChatMessage, QueryResult, Tab } from "../types";
 import DataGrid from "./DataGrid";
 import { SqlCompletionPopup } from "./SqlCompletionPopup";
 import { useSqlCompletion } from "./useSqlCompletion";
@@ -425,6 +425,8 @@ function AgentStepCard({ msg, sessionId, index }: { msg: ChatMessage; sessionId:
 /** 结果页之外的内联结果预览：最多 8 行，保持整页可读 */
 function AgentResultPreview({ result }: { result: QueryResult }) {
   const rows = result.rows.slice(0, 8);
+  const cellText = (cell: CellValue) =>
+    cell === null ? "NULL" : typeof cell === "object" ? JSON.stringify(cell) : String(cell);
   return (
     <div className="agent-table-wrap">
       <table className="agent-table">
@@ -435,8 +437,8 @@ function AgentResultPreview({ result }: { result: QueryResult }) {
           {rows.map((row, r) => (
             <tr key={r}>
               {row.map((cell, c) => (
-                <td key={c} title={cell === null ? "NULL" : String(cell)}>
-                  {cell === null ? <span className="agent-null">NULL</span> : String(cell)}
+                <td key={c} title={cellText(cell)}>
+                  {cell === null ? <span className="agent-null">NULL</span> : cellText(cell)}
                 </td>
               ))}
             </tr>

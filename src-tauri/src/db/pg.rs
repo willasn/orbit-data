@@ -1,5 +1,6 @@
+use futures_util::TryStreamExt;
 use sqlx::postgres::{PgPoolOptions, PgRow};
-use sqlx::{Column, Row, ValueRef};
+use sqlx::{Column, Executor, Row, Statement, ValueRef};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::io::copy_bidirectional;
@@ -88,12 +89,23 @@ pub async fn connect(c: &Connection, database: &str) -> Result<PgHandle, String>
 }
 
 fn is_handshake_reset(e: &sqlx::Error) -> bool {
-    let msg = e.to_string();
+    // 同一类错误在不同平台 / 语言环境下的文案不同：Windows 中文为
+    // 「远程主机强迫关闭了一个现有的连接。(os error 10054)」，英文为
+    // "An existing connection was forcibly closed by the remote host"。
+    // 统一转为小写并按关键字 + Winsock 错误码匹配，避免漏判导致 TLS 隧道不生效。
+    let msg = e.to_string().to_lowercase();
     [
-        "Connection reset by peer",
-        "unexpected EOF",
+        "connection reset by peer",
+        "connection reset",
+        "connection aborted",
+        "unexpected eof",
         "server closed the connection",
-        "Broken pipe",
+        "broken pipe",
+        "forcibly closed",
+        "远程主机强迫关闭",
+        "现有的连接",
+        "os error 10053",
+        "os error 10054",
     ]
     .iter()
     .any(|k| msg.contains(k))
@@ -114,17 +126,35 @@ async fn connect_via_tls_tunnel(c: &Connection, db: &str) -> Result<PgHandle, St
     let host = c.host.clone();
     let remote_port = c.port;
     let skip_verify = c.tls_skip_verify;
+    // 记录隧道内最后一次失败原因：证书校验失败等信息默认会被 sqlx 的
+    // 「连接被重置」掩盖，需要在最终错误里回传给用户。
+    let tunnel_error = Arc::new(std::sync::Mutex::new(None::<String>));
+    let tunnel_error_task = tunnel_error.clone();
 
     let task = tokio::spawn(async move {
         while let Ok((mut inbound, _)) = listener.accept().await {
             let server_name = server_name.clone();
             let host = host.clone();
+            let tunnel_error = tunnel_error_task.clone();
             tokio::spawn(async move {
-                let Ok(outbound) = TcpStream::connect((host.as_str(), remote_port)).await else {
-                    return;
+                let remember = |e: String| {
+                    if let Ok(mut slot) = tunnel_error.lock() {
+                        *slot = Some(e);
+                    }
                 };
-                let Ok(mut stream) = tls_connect(outbound, server_name, skip_verify).await else {
-                    return;
+                let outbound = match TcpStream::connect((host.as_str(), remote_port)).await {
+                    Ok(stream) => stream,
+                    Err(e) => {
+                        remember(format!("连接 {host}:{remote_port} 失败: {e}"));
+                        return;
+                    }
+                };
+                let mut stream = match tls_connect(outbound, server_name, skip_verify).await {
+                    Ok(stream) => stream,
+                    Err(e) => {
+                        remember(e);
+                        return;
+                    }
                 };
                 let _ = copy_bidirectional(&mut inbound, &mut stream).await;
             });
@@ -132,10 +162,20 @@ async fn connect_via_tls_tunnel(c: &Connection, db: &str) -> Result<PgHandle, St
     });
 
     let url = conn_url(c, "127.0.0.1", port, db, Some("disable"));
-    let pool = pool_options()
-        .connect(&url)
-        .await
-        .map_err(|e| format!("PostgreSQL 连接失败: {e}"))?;
+    let pool = match pool_options().connect(&url).await {
+        Ok(pool) => pool,
+        Err(e) => {
+            task.abort();
+            let hint = tunnel_error.lock().ok().and_then(|slot| slot.clone());
+            return Err(match hint {
+                Some(hint) => format!(
+                    "PostgreSQL 连接失败: {e}\nTLS 隧道: {hint}\n\
+                     若服务端使用自签证书，或证书未包含当前访问的 IP / 域名，请勾选「跳过证书校验」"
+                ),
+                None => format!("PostgreSQL 连接失败: {e}"),
+            });
+        }
+    };
     Ok(PgHandle {
         pool,
         tunnel: Some(task),
@@ -217,6 +257,31 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
     }
 }
 
+fn format_pg_interval(v: &sqlx::postgres::types::PgInterval) -> String {
+    let mut parts = Vec::new();
+    if v.months != 0 {
+        parts.push(format!("{} mons", v.months));
+    }
+    if v.days != 0 {
+        parts.push(format!("{} days", v.days));
+    }
+    let micros = v.microseconds;
+    let sign = if micros < 0 { "-" } else { "" };
+    let abs = micros.unsigned_abs();
+    let secs = abs / 1_000_000;
+    let frac = abs % 1_000_000;
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    let time = if frac == 0 {
+        format!("{sign}{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{sign}{h:02}:{m:02}:{s:02}.{frac:06}")
+    };
+    parts.push(time);
+    parts.join(" ")
+}
+
 fn cell(row: &PgRow, i: usize) -> serde_json::Value {
     let raw = match row.try_get_raw(i) {
         Ok(v) => v,
@@ -233,22 +298,46 @@ fn cell(row: &PgRow, i: usize) -> serde_json::Value {
             }
         };
     }
+    // 按 PostgreSQL 实际类型逐一尝试；int2 / int4 不会自动按 i64 解码，必须单列。
+    try_get!(i16, |v| serde_json::json!(v));
+    try_get!(i32, |v| serde_json::json!(v));
     try_get!(i64, |v| serde_json::json!(v));
+    try_get!(f32, |v| serde_json::json!(v));
     try_get!(f64, |v| serde_json::json!(v));
     try_get!(bool, |v| serde_json::json!(v));
     try_get!(rust_decimal::Decimal, |v| serde_json::json!(v.to_string()));
     try_get!(uuid::Uuid, |v| serde_json::json!(v.to_string()));
-    try_get!(String, |v| serde_json::json!(v));
+    try_get!(chrono::DateTime<chrono::Utc>, |v| serde_json::json!(v.to_rfc3339()));
+    try_get!(chrono::DateTime<chrono::FixedOffset>, |v| serde_json::json!(v.to_rfc3339()));
     try_get!(chrono::NaiveDateTime, |v| serde_json::json!(v.to_string()));
     try_get!(chrono::NaiveDate, |v| serde_json::json!(v.to_string()));
     try_get!(chrono::NaiveTime, |v| serde_json::json!(v.to_string()));
+    try_get!(sqlx::postgres::types::PgInterval, |v| serde_json::json!(
+        format_pg_interval(&v)
+    ));
     try_get!(serde_json::Value, |v| v);
-    // PostgreSQL 数组类型（text[] / int[] / float8[] / bool[]）
+    try_get!(String, |v| serde_json::json!(v));
+    // PostgreSQL 数组类型（text[] / int2[] / int4[] / int8[] / float4[] / float8[] / bool[] / uuid[]）
     try_get!(Vec<String>, |v| serde_json::json!(v));
+    try_get!(Vec<i16>, |v| serde_json::json!(v));
+    try_get!(Vec<i32>, |v| serde_json::json!(v));
     try_get!(Vec<i64>, |v| serde_json::json!(v));
+    try_get!(Vec<f32>, |v| serde_json::json!(v));
     try_get!(Vec<f64>, |v| serde_json::json!(v));
     try_get!(Vec<bool>, |v| serde_json::json!(v));
+    try_get!(Vec<uuid::Uuid>, |v| serde_json::json!(v));
     if let Ok(bytes) = row.try_get::<Vec<u8>, _>(i) {
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        return serde_json::json!(format!("0x{hex}"));
+    }
+    // 枚举 / XML / 自定义域等 sqlx 未内建解码的类型：读取原始字节，
+    // 可打印文本按字符串展示，否则按十六进制展示，避免整列显示成 NULL。
+    if let Ok(bytes) = row.try_get_unchecked::<Vec<u8>, _>(i) {
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            if !text.is_empty() && text.chars().all(|c| !c.is_control() || c == '\n' || c == '\t') {
+                return serde_json::json!(text);
+            }
+        }
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         return serde_json::json!(format!("0x{hex}"));
     }
@@ -362,22 +451,34 @@ pub async fn query(
 ) -> Result<QueryResult, String> {
     let pool = connect(c, database).await?;
     let start = Instant::now();
-    let rows: Vec<PgRow> = sqlx::query(sql)
-        .fetch_all(&*pool)
+    // 先用 prepare 拿到结果列描述：0 行结果也能显示表头（否则前端只能展示空白）。
+    let described: Vec<String> = match (&*pool).prepare(sql).await {
+        Ok(stmt) => stmt.columns().iter().map(|col| col.name().to_string()).collect(),
+        Err(_) => Vec::new(),
+    };
+    // 流式读取，达到行数上限即停止：避免大表 / 无 LIMIT 查询把全部结果读进内存。
+    let mut stream = sqlx::query(sql).fetch(&*pool);
+    let mut columns = Vec::new();
+    let mut out: Vec<Vec<serde_json::Value>> = Vec::new();
+    while let Some(row) = stream
+        .try_next()
         .await
-        .map_err(|e| format!("查询失败: {e}"))?;
-    let columns: Vec<String> = rows
-        .first()
-        .map(|r| {
-            r.columns()
+        .map_err(|e| format!("查询失败: {e}"))?
+    {
+        if out.len() >= limit {
+            break;
+        }
+        if columns.is_empty() {
+            columns = row
+                .columns()
                 .iter()
                 .map(|col| col.name().to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut out: Vec<Vec<serde_json::Value>> = Vec::new();
-    for row in rows.iter().take(limit) {
-        out.push((0..columns.len()).map(|i| cell(row, i)).collect());
+                .collect();
+        }
+        out.push((0..columns.len()).map(|i| cell(&row, i)).collect());
+    }
+    if columns.is_empty() {
+        columns = described;
     }
     Ok(QueryResult {
         columns,
@@ -410,6 +511,7 @@ pub async fn update_rows(
             super::Quote::Double,
             false,
             false,
+            true,
         )?;
         let result = sqlx::query(&sql)
             .execute(&mut *tx)
@@ -427,6 +529,7 @@ pub async fn update_rows(
 mod tests {
     use super::*;
     use crate::db::{GridCell, RowUpdate};
+    use serde_json::json;
 
     fn conn_from_env() -> Option<Connection> {
         let host = std::env::var("PG_TEST_HOST").ok()?;
@@ -473,6 +576,13 @@ mod tests {
         let db = c.database.clone();
 
         assert_eq!(test(&c).await.expect("连接测试失败"), "连接成功");
+        let version = query(&c, &db, "SELECT version()", 1)
+            .await
+            .expect("版本查询失败");
+        println!(
+            "PostgreSQL 版本: {}",
+            version.rows[0][0].as_str().unwrap_or_default()
+        );
 
         let dbs = list_databases(&c).await.expect("库列表失败");
         assert!(dbs.contains(&db), "库列表缺少 {db}: {dbs:?}");
@@ -786,6 +896,430 @@ mod tests {
 
         println!(
             "演示数据已就绪：schema=orbitdata_demo，customers 30 行 / orders 120 行 / 视图 1 / 物化视图 1；public.orbitdata_demo_public 5 行"
+        );
+    }
+
+    /// 真实实例类型与边界联调：通过 PG_TEST_HOST 等环境变量提供连接信息，默认跳过。
+    /// 覆盖：int2 / int4 / int8 / real / double / numeric / bool / text / uuid / json /
+    /// jsonb / timestamp / timestamptz / date / time / interval / bytea / 多维数组 /
+    /// 枚举 / 自定义 schema 表视图物化视图 / 0 行结果表头 / 行数上限 /
+    /// 结果集更新与事务回滚 / 中文与保留字标识符 / 建库删库 / 错误路径。
+    /// 测试 schema `orbitdata_it2` 会重建并保留，便于人工复核。
+    #[tokio::test]
+    #[ignore = "需要 PG_TEST_HOST 指向真实 PostgreSQL 实例"]
+    async fn live_type_and_edge_flow() {
+        let Some(c) = conn_from_env() else {
+            return;
+        };
+        let db = c.database.clone();
+
+        assert_eq!(test(&c).await.expect("连接测试失败"), "连接成功");
+        let version = query(&c, &db, "SELECT version()", 1)
+            .await
+            .expect("版本查询失败");
+        println!(
+            "PostgreSQL 版本: {}",
+            version.rows[0][0].as_str().unwrap_or_default()
+        );
+        let dbs = list_databases(&c).await.expect("库列表失败");
+        assert!(dbs.contains(&db), "库列表缺少 {db}: {dbs:?}");
+        assert!(
+            !dbs.iter().any(|d| d == "template0" || d == "template1"),
+            "模板库不应出现在库列表: {dbs:?}"
+        );
+
+        // 连接失败路径：错误的库名 / 密码应返回明确错误
+        let mut bad_db = c.clone();
+        bad_db.database = "orbitdata_no_such_db".into();
+        let err = test(&bad_db).await.expect_err("不存在的库不应连接成功");
+        assert!(err.contains("PostgreSQL 连接失败"), "错误信息: {err}");
+        let mut bad_pw = c.clone();
+        bad_pw.password = format!("{}-wrong", c.password);
+        let err = test(&bad_pw).await.expect_err("错误密码不应连接成功");
+        assert!(err.contains("PostgreSQL 连接失败"), "错误信息: {err}");
+
+        for sql in [
+            "DROP SCHEMA IF EXISTS orbitdata_it2 CASCADE",
+            "CREATE SCHEMA orbitdata_it2",
+            "CREATE TYPE orbitdata_it2.mood AS ENUM ('happy', 'sad')",
+            "CREATE TABLE orbitdata_it2.orbitdata_pg_types (\
+               id bigserial PRIMARY KEY, i2 smallint, i4 integer, i8 bigint, \
+               f4 real, f8 double precision, num numeric(18,4), flag boolean, \
+               txt text, vc varchar(20), uid uuid, js json, jsb jsonb, \
+               ts timestamp, tstz timestamptz, d date, t time, iv interval, \
+               bin bytea, arr_i2 smallint[], arr_i4 integer[], arr_i8 bigint[], \
+               arr_text text[], arr_uuid uuid[], mood orbitdata_it2.mood)",
+            "COMMENT ON TABLE orbitdata_it2.orbitdata_pg_types IS 'PG 类型测试表'",
+            "COMMENT ON COLUMN orbitdata_it2.orbitdata_pg_types.txt IS '文本列备注'",
+            "INSERT INTO orbitdata_it2.orbitdata_pg_types (\
+               i2, i4, i8, f4, f8, num, flag, txt, vc, uid, js, jsb, ts, tstz, d, t, iv, bin, \
+               arr_i2, arr_i4, arr_i8, arr_text, arr_uuid, mood) VALUES (\
+               -32768, 2147483647, 9223372036854775807, 1.5, 2.25, 1234.5678, true, \
+               '中文 test ''quote'' \\ backslash', 'vc-值', \
+               '123e4567-e89b-12d3-a456-426614174000', \
+               '{\"k\": 1, \"中文\": \"值\"}', '{\"a\": [1, 2], \"b\": true}'::jsonb, \
+               '2024-01-02 03:04:05.678', '2024-01-02 03:04:05.678+08', \
+               '2024-02-29', '23:59:59.123456', '1 year 2 mons 3 days 04:05:06.789', \
+               decode('00ff10', 'hex'), ARRAY[-1, 2], ARRAY[3, 4], ARRAY[5, 6], \
+               ARRAY['a', '中文'], ARRAY['123e4567-e89b-12d3-a456-426614174001'::uuid], 'happy')",
+            "CREATE VIEW orbitdata_it2.orbitdata_pg_view AS \
+               SELECT id, txt FROM orbitdata_it2.orbitdata_pg_types",
+            "CREATE MATERIALIZED VIEW orbitdata_it2.orbitdata_pg_mv AS \
+               SELECT count(*)::bigint AS total FROM orbitdata_it2.orbitdata_pg_types",
+            "CREATE UNIQUE INDEX orbitdata_pg_types_vc_uidx ON orbitdata_it2.orbitdata_pg_types (vc)",
+        ] {
+            exec(&c, &db, sql).await;
+        }
+
+        let tables = list_tables(&c, &db).await.expect("表列表失败");
+        let kind_of = |name: &str| {
+            tables
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "缺少 {name}: {:?}",
+                        tables.iter().map(|t| &t.name).collect::<Vec<_>>()
+                    )
+                })
+        };
+        assert_eq!(kind_of("orbitdata_it2.orbitdata_pg_types").table_type, "table");
+        assert_eq!(
+            kind_of("orbitdata_it2.orbitdata_pg_types").comment,
+            "PG 类型测试表"
+        );
+        assert_eq!(kind_of("orbitdata_it2.orbitdata_pg_view").table_type, "view");
+        assert_eq!(
+            kind_of("orbitdata_it2.orbitdata_pg_mv").table_type,
+            "matview"
+        );
+
+        let cols = list_columns(&c, &db, "orbitdata_it2.orbitdata_pg_types")
+            .await
+            .expect("列信息失败");
+        let col = |name: &str| {
+            cols.iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("缺少列 {name}"))
+        };
+        assert_eq!(cols.len(), 25);
+        assert_eq!(col("id").key, "PRI");
+        assert!(!col("id").nullable);
+        assert_eq!(col("i2").data_type, "smallint");
+        assert_eq!(col("num").data_type, "numeric(18,4)");
+        assert_eq!(col("f4").data_type, "real");
+        assert_eq!(col("tstz").data_type, "timestamp with time zone");
+        assert_eq!(col("t").data_type, "time without time zone");
+        assert_eq!(col("iv").data_type, "interval");
+        assert_eq!(col("bin").data_type, "bytea");
+        assert_eq!(col("arr_i2").data_type, "smallint[]");
+        assert_eq!(col("arr_text").data_type, "text[]");
+        assert_eq!(col("mood").data_type, "orbitdata_it2.mood");
+        assert_eq!(col("txt").comment, "文本列备注");
+
+        let r = query(
+            &c,
+            &db,
+            "SELECT * FROM orbitdata_it2.orbitdata_pg_types",
+            100,
+        )
+        .await
+        .expect("类型查询失败");
+        assert_eq!(r.row_count, 1);
+        assert_eq!(r.columns.len(), 25);
+        // 逐类型断言，防止未知类型被静默解码为 NULL
+        for (name, value) in r.columns.iter().zip(r.rows[0].iter()) {
+            assert_ne!(*value, serde_json::Value::Null, "列 {name} 被解码为 NULL");
+        }
+        assert_eq!(r.rows[0][1], json!(-32768));
+        assert_eq!(r.rows[0][2], json!(2147483647));
+        assert_eq!(r.rows[0][3], json!(9223372036854775807i64));
+        assert_eq!(r.rows[0][4], json!(1.5));
+        assert_eq!(r.rows[0][5], json!(2.25));
+        assert_eq!(r.rows[0][6], json!("1234.5678"));
+        assert_eq!(r.rows[0][7], json!(true));
+        assert_eq!(r.rows[0][8], json!("中文 test 'quote' \\ backslash"));
+        assert_eq!(r.rows[0][10], json!("123e4567-e89b-12d3-a456-426614174000"));
+        assert_eq!(r.rows[0][11], json!({"k": 1, "中文": "值"}));
+        assert_eq!(r.rows[0][12], json!({"a": [1, 2], "b": true}));
+        assert!(r.rows[0][13].as_str().unwrap_or("").starts_with("2024-01-02 03:04:05.678"));
+        assert!(
+            r.rows[0][14].as_str().unwrap_or("").starts_with("2024-01-01T19:04:05.678"),
+            "timestamptz: {:?}",
+            r.rows[0][14]
+        );
+        assert_eq!(r.rows[0][15], json!("2024-02-29"));
+        assert_eq!(r.rows[0][16], json!("23:59:59.123456"));
+        let interval = r.rows[0][17].as_str().unwrap_or("");
+        assert!(
+            interval.contains("14 mons") && interval.contains("3 days") && interval.contains("04:05:06.789"),
+            "interval: {interval}"
+        );
+        assert_eq!(r.rows[0][18], json!("0x00ff10"));
+        assert_eq!(r.rows[0][19], json!([-1, 2]));
+        assert_eq!(r.rows[0][20], json!([3, 4]));
+        assert_eq!(r.rows[0][21], json!([5, 6]));
+        assert_eq!(r.rows[0][22], json!(["a", "中文"]));
+        assert_eq!(
+            r.rows[0][23],
+            json!(["123e4567-e89b-12d3-a456-426614174001"])
+        );
+        assert_eq!(r.rows[0].last(), Some(&json!("happy")), "枚举应按文本展示");
+
+        // 0 行结果也返回表头
+        let empty = query(
+            &c,
+            &db,
+            "SELECT id, txt, arr_text FROM orbitdata_it2.orbitdata_pg_types WHERE false",
+            100,
+        )
+        .await
+        .expect("空结果查询失败");
+        assert_eq!(empty.row_count, 0);
+        assert_eq!(empty.columns, vec!["id", "txt", "arr_text"]);
+
+        // 行数上限
+        let limited = query(
+            &c,
+            &db,
+            "SELECT id FROM orbitdata_it2.orbitdata_pg_types",
+            1,
+        )
+        .await
+        .expect("限量查询失败");
+        assert_eq!(limited.row_count, 1);
+
+        // 结果集更新：文本 / NULL / 布尔
+        let affected = update_rows(
+            &c,
+            &db,
+            "orbitdata_it2.orbitdata_pg_types",
+            &[RowUpdate {
+                keys: vec![GridCell {
+                    column: "id".into(),
+                    value: json!(1),
+                }],
+                values: vec![
+                    GridCell {
+                        column: "txt".into(),
+                        value: json!("改后的文本"),
+                    },
+                    GridCell {
+                        column: "num".into(),
+                        value: serde_json::Value::Null,
+                    },
+                    GridCell {
+                        column: "flag".into(),
+                        value: json!(false),
+                    },
+                    GridCell {
+                        column: "jsb".into(),
+                        value: json!({"c": 3}),
+                    },
+                ],
+            }],
+        )
+        .await
+        .expect("结果集更新失败");
+        assert_eq!(affected, 1);
+        let updated = query(
+            &c,
+            &db,
+            "SELECT txt, num, flag, jsb FROM orbitdata_it2.orbitdata_pg_types WHERE id = 1",
+            1,
+        )
+        .await
+        .expect("回查失败");
+        assert_eq!(updated.rows[0][0], json!("改后的文本"));
+        assert_eq!(updated.rows[0][1], serde_json::Value::Null);
+        assert_eq!(updated.rows[0][2], json!(false));
+        assert_eq!(updated.rows[0][3], json!({"c": 3}));
+
+        // 事务回滚：第二行触发唯一键冲突，第一行的修改必须回滚
+        exec(
+            &c,
+            &db,
+            "INSERT INTO orbitdata_it2.orbitdata_pg_types (txt, vc) VALUES ('second', 'second-vc')",
+        )
+        .await;
+        let err = update_rows(
+            &c,
+            &db,
+            "orbitdata_it2.orbitdata_pg_types",
+            &[
+                RowUpdate {
+                    keys: vec![GridCell {
+                        column: "id".into(),
+                        value: json!(1),
+                    }],
+                    values: vec![GridCell {
+                        column: "vc".into(),
+                        value: json!("rollback-probe"),
+                    }],
+                },
+                RowUpdate {
+                    keys: vec![GridCell {
+                        column: "id".into(),
+                        value: json!(2),
+                    }],
+                    values: vec![GridCell {
+                        column: "vc".into(),
+                        value: json!("rollback-probe"),
+                    }],
+                },
+            ],
+        )
+        .await
+        .expect_err("唯一键冲突应返回错误");
+        assert!(err.contains("更新失败"), "错误信息: {err}");
+        let after = query(
+            &c,
+            &db,
+            "SELECT vc FROM orbitdata_it2.orbitdata_pg_types WHERE id = 1",
+            1,
+        )
+        .await
+        .expect("回滚回查失败");
+        assert_ne!(after.rows[0][0], json!("rollback-probe"), "事务应整体回滚");
+
+        // NULL 定位条件：UPDATE ... WHERE "id" IS NULL，影响 0 行
+        let affected = update_rows(
+            &c,
+            &db,
+            "orbitdata_it2.orbitdata_pg_types",
+            &[RowUpdate {
+                keys: vec![GridCell {
+                    column: "id".into(),
+                    value: serde_json::Value::Null,
+                }],
+                values: vec![GridCell {
+                    column: "txt".into(),
+                    value: json!("never"),
+                }],
+            }],
+        )
+        .await
+        .expect("NULL 条件更新不应报错");
+        assert_eq!(affected, 0);
+
+        // 索引 / EXPLAIN / 行计数
+        let indexes = query(
+            &c,
+            &db,
+            "SELECT indexname FROM pg_indexes \
+             WHERE schemaname = 'orbitdata_it2' AND tablename = 'orbitdata_pg_types' \
+             ORDER BY indexname",
+            100,
+        )
+        .await
+        .expect("索引查询失败");
+        let names: Vec<String> = indexes
+            .rows
+            .iter()
+            .map(|r| r[0].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert!(
+            names.iter().any(|n| n == "orbitdata_pg_types_pkey"),
+            "缺少主键索引: {names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "orbitdata_pg_types_vc_uidx"),
+            "缺少唯一索引: {names:?}"
+        );
+        let plan = query(
+            &c,
+            &db,
+            "EXPLAIN SELECT * FROM orbitdata_it2.orbitdata_pg_types",
+            100,
+        )
+        .await
+        .expect("EXPLAIN 失败");
+        assert!(plan.row_count > 0);
+        let count = query(
+            &c,
+            &db,
+            "SELECT COUNT(*) FROM orbitdata_it2.orbitdata_pg_types",
+            1,
+        )
+        .await
+        .expect("行计数失败");
+        assert_eq!(count.rows[0][0], json!(2));
+
+        // 中文 / 保留字标识符
+        exec(
+            &c,
+            &db,
+            "CREATE TABLE orbitdata_it2.\"订单\" (\"select\" int PRIMARY KEY, \"中文列\" text)",
+        )
+        .await;
+        exec(
+            &c,
+            &db,
+            "INSERT INTO orbitdata_it2.\"订单\" VALUES (1, '初始')",
+        )
+        .await;
+        let cn_cols = list_columns(&c, &db, "orbitdata_it2.订单")
+            .await
+            .expect("中文表列信息失败");
+        assert_eq!(cn_cols.len(), 2);
+        assert_eq!(cn_cols[0].name, "select");
+        assert_eq!(cn_cols[0].key, "PRI");
+        let affected = update_rows(
+            &c,
+            &db,
+            "orbitdata_it2.订单",
+            &[RowUpdate {
+                keys: vec![GridCell {
+                    column: "select".into(),
+                    value: json!(1),
+                }],
+                values: vec![GridCell {
+                    column: "中文列".into(),
+                    value: json!("已修改"),
+                }],
+            }],
+        )
+        .await
+        .expect("中文表更新失败");
+        assert_eq!(affected, 1);
+        let cn = query(
+            &c,
+            &db,
+            "SELECT \"中文列\" FROM orbitdata_it2.\"订单\"",
+            1,
+        )
+        .await
+        .expect("中文表回查失败");
+        assert_eq!(cn.rows[0][0], json!("已修改"));
+
+        // 建库 / 删库 / 建表 / 删表
+        exec(&c, &db, "DROP DATABASE IF EXISTS orbitdata_pg_itdb2").await;
+        exec(&c, &db, "CREATE DATABASE orbitdata_pg_itdb2").await;
+        let dbs = list_databases(&c).await.expect("库列表失败");
+        assert!(dbs.contains(&"orbitdata_pg_itdb2".to_string()));
+        exec(&c, &db, "DROP DATABASE orbitdata_pg_itdb2").await;
+        exec(
+            &c,
+            &db,
+            "CREATE TABLE orbitdata_it2.orbitdata_pg_created (id serial PRIMARY KEY, v text)",
+        )
+        .await;
+        let tables = list_tables(&c, &db).await.expect("表列表失败");
+        assert!(tables
+            .iter()
+            .any(|t| t.name == "orbitdata_it2.orbitdata_pg_created"));
+        exec(&c, &db, "DROP TABLE orbitdata_it2.orbitdata_pg_created").await;
+
+        // 错误路径：不存在的表
+        let err = match query(&c, &db, "SELECT * FROM orbitdata_it2.no_such_table", 10).await
+        {
+            Ok(_) => panic!("不存在的表不应查询成功"),
+            Err(e) => e,
+        };
+        assert!(err.contains("查询失败"), "错误信息: {err}");
+
+        println!(
+            "PG 类型与边界联调通过：schema orbitdata_it2（orbitdata_pg_types 2 行 / 视图 1 / 物化视图 1 / 订单 1 行）已保留"
         );
     }
 }

@@ -8,7 +8,17 @@ type ResultTab = Extract<Tab, { kind: "result" }>;
 function sameValue(a: CellValue, b: CellValue): boolean {
   if (a === b) return true;
   if (a === null || b === null) return false;
+  if (typeof a === "object" || typeof b === "object") {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
   return String(a) === String(b);
+}
+
+/** 单元格展示文本：JSON / 数组按 JSON 文本展示，避免 [object Object] */
+function cellText(value: CellValue): string {
+  if (value === null) return "NULL";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
 }
 
 /**
@@ -70,7 +80,13 @@ export default function DataGrid({ result, tab }: { result: QueryResult; tab?: R
     const current = valueAt(ri, ci);
     editingRef.current = { row: ri, col: ci };
     setEditing({ row: ri, col: ci });
-    setDraft(current === null ? "" : String(current));
+    setDraft(
+      current === null
+        ? ""
+        : typeof current === "object"
+          ? JSON.stringify(current)
+          : String(current)
+    );
   };
 
   const finishEdit = (commit: boolean) => {
@@ -82,7 +98,15 @@ export default function DataGrid({ result, tab }: { result: QueryResult; tab?: R
     const raw = draft;
     let next: CellValue;
     if (/^null$/i.test(raw.trim())) next = null;
-    else if (typeof original === "number" && raw.trim() !== "" && !Number.isNaN(Number(raw))) {
+    else if (typeof original === "object" && original !== null) {
+      // JSON / 数组单元格按 JSON 文本编辑，格式错误时不提交
+      try {
+        next = JSON.parse(raw) as CellValue;
+      } catch {
+        useStore.getState().showToast("JSON 格式不正确，未提交修改");
+        return;
+      }
+    } else if (typeof original === "number" && raw.trim() !== "" && !Number.isNaN(Number(raw))) {
       next = Number(raw);
     } else next = raw;
 
@@ -209,10 +233,10 @@ export default function DataGrid({ result, tab }: { result: QueryResult; tab?: R
                         isDirty(ri, ci) ? "cell-dirty" : "",
                         cellEditable ? "cell-editable" : "",
                       ].filter(Boolean).join(" ")}
-                      title={typeof value === "string" ? value : undefined}
+                      title={typeof value === "string" || typeof value === "object" ? cellText(value) : undefined}
                       onDoubleClick={() => startEdit(ri, ci)}
                     >
-                      {value === null ? "NULL" : String(value)}
+                      {cellText(value)}
                     </td>
                   );
                 })}

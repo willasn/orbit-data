@@ -270,7 +270,8 @@ mod tests {
         assert!(test(&missing).await.unwrap_err().contains("文件不存在"));
 
         let mut dir = c.clone();
-        dir.database = "/tmp".into();
+        // 使用当前平台一定存在的目录（Windows 没有 /tmp）
+        dir.database = std::env::temp_dir().to_string_lossy().into_owned();
         assert!(test(&dir).await.unwrap_err().contains("目录"));
         let _ = std::fs::remove_file(path);
     }

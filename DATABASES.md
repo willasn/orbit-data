@@ -3,6 +3,7 @@
 > 更新日期: 2026-11-19 · 版本: v0.1.13 · 新增 **S3 / R2**（S3 兼容对象存储，SigV4，v0.1.13 通过编译与类型检查，真实 Bucket 联调待进行）；自 v0.1.7 以来新增四个 ✅：**Milvus**（v0.1.9，2026-11-16 TLS 真实环境联调通过）、**MongoDB**（2026-11-13 真实环境联调通过）、**MQTT**（v0.1.7，2026-11-15 私有 Broker 全功能回归 16 项通过）、**SQLite**（v0.1.11，2026-11-16 `cargo test` 通过 + 演示库验证）；其余登记保持不变
 > 本文件是「哪些数据库能用、用到什么程度」的唯一清单。能力位与菜单设计见 [CONTEXT_MENU.md](./CONTEXT_MENU.md)，功能进度见 [FEATURE.md](./FEATURE.md)。
 > 2026-12-08 新增 **InfluxDB 3**（HTTP SQL / `apiv3_` Token 认证 / Line Protocol 写入；`cargo test` 11 项与真实环境联调通过，测试连接与 `orbit_test` 数据已保留）。
+> 2026-12-14 **MySQL / PostgreSQL 大类全量回归通过**：MySQL 8.4.13、PostgreSQL 18.7 真实实例，覆盖连接 / TLS / 元数据 / 多类型查询 / 0 行表头 / 结果集编辑与回滚 / 索引 / EXPLAIN / 建库建表 / 中文标识符；测试仅使用非生产分组连接，详见 [docs/testing/mysql-postgresql.md](./docs/testing/mysql-postgresql.md)。
 > 各连接类型的长期说明（配置、层级、界面操作、安全与测试）按类型拆分到 [docs/data-sources/](./docs/data-sources/)，当前已建立 [阿里云 OSS](./docs/data-sources/aliyun-oss.md) 与 [ClickHouse](./docs/data-sources/clickhouse.md)；后续新增类型在同一目录按 `<db_type>.md` 补充。
 
 ## 一、支持状态图例
@@ -54,8 +55,8 @@
 
 | 类型 | 标签 | 默认端口 | 后端 | 入口 | 菜单 | 状态 | 说明 |
 |---|---|---|---|---|---|---|---|
-| `mysql` | MySQL | 3306 | ✅ | ✅ | ✅ | ✅ | SHOW DATABASES / FULL TABLES / FULL COLUMNS；查询、建库建表、执行计划、DDL 查看全部可用 |
-| `postgres` | PostgreSQL | 5432 | ✅ | ✅ | ✅ | ✅ | `information_schema` 读表与列；暂不读主键与注释（见 FEATURE.md 已知限制） |
+| `mysql` | MySQL | 3306 | ✅ | ✅ | ✅ | ✅ | SHOW DATABASES / FULL TABLES / FULL COLUMNS；查询、建库建表、执行计划、DDL 查看全部可用；2026-12-14 在 MySQL 8.4.13 完成全量回归（含 TLS、类型解码、结果集编辑与回滚、中文标识符） |
+| `postgres` | PostgreSQL | 5432 | ✅ | ✅ | ✅ | ✅ | `information_schema` 读表与列；跨 schema 表 / 视图 / 物化视图、主键与注释、数组列展示；2026-12-14 在 PostgreSQL 18.7 完成全量回归（含 TLS 隧道、类型解码、结果集编辑与回滚、中文标识符） |
 | `mariadb` | MariaDB | 3306 | — | — | ✅ | 🟡 | 可选 MySQL 类型连接；元数据方言高度相近但未验证 |
 | `tidb` | TiDB | 4000 | — | — | ✅ | 🟡 | 同上，MySQL 协议兼容 |
 | `oceanbase` | OceanBase | 2881 | — | — | ✅ | 🟡 | 仅 MySQL 模式端口可行；Oracle 模式不支持 |

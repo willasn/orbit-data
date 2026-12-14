@@ -333,6 +333,7 @@ pub async fn update_rows(
             super::Quote::Bracket,
             false,
             true,
+            false,
         ) {
             Ok(sql) => sql,
             Err(e) => {
@@ -430,6 +431,7 @@ mod tests {
             Quote::Bracket,
             false,
             true,
+            false,
         )
         .unwrap();
         assert_eq!(

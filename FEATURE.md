@@ -2,6 +2,8 @@
 
 > 更新日期: 2026-12-07 · 版本: v0.3.0 · 新增 Neo4j 图数据库连接器（HTTP API / Cypher，节点标签 / 关系类型 / 属性树、图概览、预览 / 计数 / Schema、AI Cypher 语境与写操作分级确认；软件内连接测试与真实环境全流程联调通过，测试标签 / 关系与 2 节点 1 边数据已保留）；此前新增左栏连接分类（搜索框 + 按 `driver.kind` 的类型筛选胶囊，与手动分组共存）与新建连接对话框的类型大类分组；此前新增 S3 兼容对象存储（SigV4，可直连 Cloudflare R2 / AWS S3 / MinIO 等，复用 OSS 对象工作区）；此前新增左栏表节点交互（表名左侧箭头展开 / 收起字段，双击表名预览前 100 行）与 SQLite 本地文件连接器（rusqlite / bundled，无需服务器；文件校验、表视图字段树、SELECT / PRAGMA / EXPLAIN / DDL / DML / 多语句脚本，`cargo test db::sqlite` 4 项通过，演示库与测试连接已保留，详见第 1.3 节）；此前 Milvus 连接器完成真实环境联调（HTTPS + 跳过证书校验 + 用户名密码鉴权，REST v2 全流程 5 项单测 + 端到端通过），集合右键新增「重命名集合」；此前 MongoDB 连接器（官方驱动、TLS、JSON 命令 / shell 子集、库集合字段元数据、doc 大类右键菜单，已通过真实环境联调）；六个根目录连接（OSS / ClickHouse / MySQL / Kafka / Elasticsearch / Redis）真实环境逐项回归并通过；补齐表级「索引与约束」「分区信息」、ES「集群健康」「分片 / 节点分布」；PostgreSQL 补齐跨 schema 表 / 视图 / 物化视图、列注释与完整类型、数组列展示，并修复限定名转义，新增 TLS 直连隧道以接入不支持 `SSLRequest` 协商的 TLS 终止型网关（真实环境联调通过）；修复 OSS 分页 `continuation-token` 未参与签名、ES 协议被 host 中残留 `https://` 覆盖的问题；此前右栏 SQL 编辑器调整（软换行 + 行号逐行对齐、按连接自动保存草稿、按连接归档 SQL 历史）、智能补全、OSS 对象浏览增强保持原样
 
+> 2026-12-14 **MySQL / PostgreSQL 大类全量回归通过**：MySQL 8.4.13、PostgreSQL 18.7 真实实例；覆盖连接与错误路径、TLS、对象树元数据、多类型查询、0 行结果表头、流式行数上限、结果集编辑与事务回滚、索引 / EXPLAIN / 行计数、建库建表、跨库 / 跨 schema、中文标识符。测试仅使用非生产分组连接，详见 [docs/testing/mysql-postgresql.md](./docs/testing/mysql-postgresql.md)。
+
 图例: [x] 已完成 · [~] 部分完成 · [ ] 规划中
 
 ## 1. 连接管理
@@ -89,6 +91,18 @@
 - [x] 单测覆盖:URL / 端点生成、响应元数据解析、节点与关系单元格折叠、大整数保护、Cypher 命令分级；`cargo test db::neo4j` 5 项、`cargo test ai::tests` 1 项通过
 - [x] 真实环境联调通过（2026-12-07）：软件内点击连接测试显示「已连接」，Cypher 写入与计数查询在界面返回 `nodes=2 / relationships=1`；`cargo test db::neo4j::tests::live_full_feature_flow -- --nocapture` 通过。测试标签 `OrbitDataTest`、关系 `ORBIT_DEMO` 与 2 节点 1 边数据已保留（凭据仅环境变量注入 `ORBIT_NEO4J_TEST_*`，不写入仓库）
 - [ ] 子图可视化、新建标签 / 边类型、删除标签下全部数据与 Cypher 自动格式化保持规划中
+
+## 1.5 MySQL / PostgreSQL 大类全量测试（2026-12-14）
+
+- [x] 连接：MySQL 8.4.13 / PostgreSQL 18.7 连接测试、错误密码、错误库名、TLS；PG TLS 终止型网关自动走本机隧道，严格校验失败时回传证书原因与处理建议
+- [x] 元数据：库 / 表 / 视图 / 物化视图 / 列；表注释、列注释、主键、可空、完整类型；PG 跨 schema `schema.table`
+- [x] 查询：多类型取值（MySQL 16 类、PG 24 类）、NULL、中文 / emoji / 引号 / 反斜杠、0 行结果表头、流式行数上限、`SHOW FULL COLUMNS`、`SHOW CREATE`、`EXPLAIN`、行计数
+- [x] 结果集编辑：按主键更新、NULL、中文、唯一键冲突整体回滚、NULL 定位条件；修复 PG 布尔字面量、`int2` / `int4` 解码、MySQL `DATETIME` 展示
+- [x] 结构：建库 / 删库、建表 / 删表、TRUNCATE、视图 / 物化视图、中文与保留字标识符、MySQL 跨库 / PG 跨 schema
+- [x] 前端：JSON / 数组单元格按 JSON 展示与校验编辑、Unicode 标识符结果编辑与补全、PG schema 前缀补全、连接弹窗能力说明
+- [x] 回归：`cargo test --lib` 87 项通过（7 项真实实例用例默认忽略）；真实实例用例 `db::mysql::tests::live_full_feature_flow`、`db::pg::tests::live_smoke`、`db::pg::tests::live_type_and_edge_flow` 通过；`npx tsc --noEmit` 与 `npm run build` 通过
+- [~] 未覆盖：MariaDB / TiDB / OceanBase / TimescaleDB / Kingbase / openGauss 等协议兼容族（无实例）；PG 原生数组结果集编辑；多语句脚本；GUI 点击自动化
+- 详见 [docs/testing/mysql-postgresql.md](./docs/testing/mysql-postgresql.md)
 
 ## 2. AI 对话(核心)
 
@@ -315,3 +329,5 @@
 18. ClickHouse 仅支持 HTTP 接口（默认 8123，HTTPS 8443），不支持原生 TCP 9000；一次只执行一条语句，结果集上限 500 行，查询超时 60 秒；物化视图 / 字典仅做只读浏览，分区与集群拓扑未实现。已在 ClickHouse 26.8 上完成真实环境联调
 19. InfluxDB 3 的 SQL 接口只读（SELECT / SHOW / EXPLAIN / WITH），Core 不开放 SQL DDL / DML；写入通过编辑器「写入」按钮提交 Line Protocol，需自行填写正确的 measurement / tag / field 语法与时间戳精度。Token 必须由服务端生成且以 `apiv3_` 开头，无法自定义成任意密码；查询前需在工具栏或默认数据库中指定 database，结果列不含 `time` 时按返回的字母序展示
 20. Prometheus 仅支持即时查询（`/api/v1/query`），暂不支持时间范围 / 步长参数、告警 / 规则 / Targets 浏览与指标元数据；PromQL 只读，Prometheus HTTP API 本身不提供写入 / 删除。主机只接受主机名或 `http(s)://主机`，不支持反向代理子路径；matrix 结果按样本展开并受返回行数上限约束
+21. PostgreSQL 原生数组列（如 `text[]` / `int[]`）在结果表格中按 JSON 数组展示；结果集编辑会提交 JSON 文本而不是 PG 数组字面量，可能报类型错误，建议对数组列保持只读。JSON / JSONB 列可正常查看与编辑
+22. 2026-12-14 的 MySQL / PostgreSQL 全量回归基于 MySQL 8.4.13 与 PostgreSQL 18.7 真实实例；MariaDB、TiDB、OceanBase、TimescaleDB、Kingbase、openGauss 等协议兼容族没有可用实例，未做回归，不能据同一报告宣称已验证

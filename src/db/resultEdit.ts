@@ -82,7 +82,7 @@ function topLevelIndex(text: string, keyword: string): number {
       if (upper.startsWith(keyword, i)) {
         const before = i === 0 ? " " : text[i - 1];
         const after = text[i + keyword.length] ?? " ";
-        if (!/[\w$]/.test(before) && !/[\w$]/.test(after)) return i;
+        if (!/[\p{L}\p{N}_$]/u.test(before) && !/[\p{L}\p{N}_$]/u.test(after)) return i;
       }
     }
   }
@@ -101,7 +101,8 @@ export function parseSelectSource(sql: string, columns: string[]): ParsedSelect 
   if (!selectList.trim() || selectList.includes("(")) return null;
 
   const rest = text.slice(fromAt + 4).trim();
-  const tableMatch = rest.match(/^([\w$`".\[\]]+)(?:\s+(?:as\s+)?([\w$`"]+))?/i);
+  // 标识符允许 Unicode 字母 / 数字（中文表名、列名），不只用 \w
+  const tableMatch = rest.match(/^([\p{L}\p{N}_$`".\[\]]+)(?:\s+(?:as\s+)?([\p{L}\p{N}_$`"]+))?/iu);
   if (!tableMatch) return null;
   const rawTable = tableMatch[1];
   let alias = (tableMatch[2] ?? "").replace(/[`"]/g, "").toLowerCase();
@@ -122,7 +123,7 @@ export function parseSelectSource(sql: string, columns: string[]): ParsedSelect 
 
   for (const item of items) {
     // 支持 col / t.col / col AS x / t.col AS x / col x / *
-    const star = item.match(/^(?:([\w$`"]+)\.)?\*$/);
+    const star = item.match(/^(?:([\p{L}\p{N}_$`"]+)\.)?\*$/u);
     if (star) {
       const owner = (star[1] ?? "").replace(/[`"]/g, "").toLowerCase();
       if (owner && alias && owner !== alias) return null;
@@ -131,12 +132,12 @@ export function parseSelectSource(sql: string, columns: string[]): ParsedSelect 
       });
       continue;
     }
-    const asMatch = item.match(/^([\w$`".]+)\s+as\s+([\w$`"]+)$/i);
-    const bareMatch = asMatch ? null : item.match(/^([\w$`".]+)\s+([\w$`"]+)$/);
+    const asMatch = item.match(/^([\p{L}\p{N}_$`".]+)\s+as\s+([\p{L}\p{N}_$`"]+)$/iu);
+    const bareMatch = asMatch ? null : item.match(/^([\p{L}\p{N}_$`".]+)\s+([\p{L}\p{N}_$`"]+)$/u);
     const columnExpr = (asMatch ?? bareMatch)?.[1] ?? item;
     const display = (asMatch ?? bareMatch)?.[2]?.replace(/[`"]/g, "") ?? null;
 
-    const exprMatch = columnExpr.match(/^(?:([\w$`"]+)\.)?([\w$`"]+)$/);
+    const exprMatch = columnExpr.match(/^(?:([\p{L}\p{N}_$`"]+)\.)?([\p{L}\p{N}_$`"]+)$/u);
     if (!exprMatch) return null; // 表达式 / 函数列
     const owner = (exprMatch[1] ?? "").replace(/[`"]/g, "").toLowerCase();
     if (owner && alias && owner !== alias) return null;

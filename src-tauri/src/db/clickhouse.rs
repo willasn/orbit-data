@@ -418,7 +418,8 @@ pub async fn update_rows(
                 row,
                 super::Quote::Backtick,
                 true,
-                false
+                false,
+                false,
             )?
         );
         request(c, "", &sql, &[], QUERY_TIMEOUT).await?;

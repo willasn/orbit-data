@@ -239,7 +239,15 @@ export interface ColumnInfo {
   comment: string;
 }
 
-export type CellValue = string | number | null;
+/** 单元格值：SQL 驱动会返回数字 / 字符串 / 布尔 / NULL，以及 JSON / 数组对象 */
+export type CellJson =
+  | string
+  | number
+  | boolean
+  | null
+  | CellJson[]
+  | { [key: string]: CellJson };
+export type CellValue = CellJson;
 
 export interface QueryResult {
   columns: string[];

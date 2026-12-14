@@ -111,7 +111,9 @@ function saveChats(sessions: ChatSession[]) {
 
 /** 结果单元格转文本（用于回填给模型） */
 function cellText(value: CellValue): string {
-  return value === null ? "NULL" : String(value);
+  if (value === null) return "NULL";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
 }
 
 /** 查询结果转成紧凑文本，作为下一步决策的依据 */

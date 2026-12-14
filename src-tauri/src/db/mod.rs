@@ -91,12 +91,26 @@ pub fn quote_ident(quote: Quote, name: &str) -> String {
 }
 
 /// SQL 字面量：NULL / 数字 / 字符串。`backslash` 为真时按 MySQL、ClickHouse 规则转义反斜杠；
-/// `unicode` 为真时给字符串加 N 前缀（SQL Server 的 NVARCHAR 字面量，避免中文被代码页转成 `????`）。
-fn sql_literal(value: &serde_json::Value, backslash: bool, unicode: bool) -> String {
+/// `unicode` 为真时给字符串加 N 前缀（SQL Server 的 NVARCHAR 字面量，避免中文被代码页转成 `????`）；
+/// `bool_keyword` 为真时布尔值输出 TRUE / FALSE（PostgreSQL 不接受 1 / 0 作为 boolean 字面量）。
+fn sql_literal(
+    value: &serde_json::Value,
+    backslash: bool,
+    unicode: bool,
+    bool_keyword: bool,
+) -> String {
     match value {
         serde_json::Value::Null => "NULL".to_string(),
         serde_json::Value::Number(n) => n.to_string(),
-        serde_json::Value::Bool(b) => if *b { "1" } else { "0" }.to_string(),
+        serde_json::Value::Bool(b) => {
+            if bool_keyword {
+                if *b { "TRUE" } else { "FALSE" }.to_string()
+            } else if *b {
+                "1".to_string()
+            } else {
+                "0".to_string()
+            }
+        }
         serde_json::Value::String(s) => {
             let escaped = if backslash {
                 s.replace('\\', "\\\\").replace('\'', "''")
@@ -110,6 +124,7 @@ fn sql_literal(value: &serde_json::Value, backslash: bool, unicode: bool) -> Str
             &serde_json::Value::String(other.to_string()),
             backslash,
             unicode,
+            bool_keyword,
         ),
     }
 }
@@ -146,6 +161,7 @@ pub fn update_statement(
     quote: Quote,
     backslash: bool,
     unicode: bool,
+    bool_keyword: bool,
 ) -> Result<String, String> {
     if row.values.is_empty() {
         return Err("没有需要更新的列".into());
@@ -160,7 +176,7 @@ pub fn update_statement(
             format!(
                 "{} = {}",
                 quote_ident(quote, &cell.column),
-                sql_literal(&cell.value, backslash, unicode)
+                sql_literal(&cell.value, backslash, unicode, bool_keyword)
             )
         })
         .collect::<Vec<_>>()
@@ -173,7 +189,10 @@ pub fn update_statement(
             if cell.value.is_null() {
                 format!("{ident} IS NULL")
             } else {
-                format!("{ident} = {}", sql_literal(&cell.value, backslash, unicode))
+                format!(
+                    "{ident} = {}",
+                    sql_literal(&cell.value, backslash, unicode, bool_keyword)
+                )
             }
         })
         .collect::<Vec<_>>()
@@ -232,6 +251,7 @@ mod tests {
             Quote::Backtick,
             true,
             false,
+            false,
         )
         .unwrap();
         assert_eq!(sql, "UPDATE `test`.`hi` SET `hi` = '422' WHERE `id` = '6'");
@@ -247,6 +267,7 @@ mod tests {
             &row(),
             Quote::Backtick,
             true,
+            false,
             false,
         )
         .unwrap();
@@ -267,7 +288,8 @@ mod tests {
             column: "id".into(),
             value: serde_json::Value::Null,
         }];
-        let sql = update_statement("UPDATE", "t", "SET", &r, Quote::Double, false, false).unwrap();
+        let sql =
+            update_statement("UPDATE", "t", "SET", &r, Quote::Double, false, false, false).unwrap();
         assert_eq!(sql, "UPDATE t SET \"hi\" = 'a''b\\c' WHERE \"id\" IS NULL");
     }
 
@@ -281,9 +303,36 @@ mod tests {
             Quote::Bracket,
             false,
             true,
+            false,
         )
         .unwrap();
         assert_eq!(sql, "UPDATE [dbo].[t] SET [hi] = N'422' WHERE [id] = N'6'");
+    }
+
+    #[test]
+    fn builds_boolean_keywords_for_postgres() {
+        let r = RowUpdate {
+            keys: vec![GridCell {
+                column: "id".into(),
+                value: json!(1),
+            }],
+            values: vec![GridCell {
+                column: "active".into(),
+                value: json!(true),
+            }],
+        };
+        let sql = update_statement(
+            "UPDATE",
+            "\"t\"",
+            "SET",
+            &r,
+            Quote::Double,
+            false,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(sql, "UPDATE \"t\" SET \"active\" = TRUE WHERE \"id\" = 1");
     }
 
     #[test]

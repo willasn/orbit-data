@@ -6,6 +6,7 @@
  */
 
 import { api } from "../api";
+import { driverOf } from "./drivers";
 import type { ColumnInfo, Connection, TableInfo } from "../types";
 
 export type SuggestionKind = "keyword" | "database" | "table" | "column";
@@ -42,7 +43,7 @@ export const SQL_KEYWORDS: string[] = [
   "PREWHERE", "FINAL", "SAMPLE", "FORMAT", "SETTINGS", "ARRAY JOIN",
 ];
 
-const WORD_CHAR = /[A-Za-z0-9_$]/;
+const WORD_CHAR = /[\p{L}\p{N}_$]/u;
 
 /** 取光标前的标识符片段，返回片段与其起始下标 */
 export function wordBeforeCaret(text: string, caret: number): { word: string; start: number } {
@@ -53,7 +54,7 @@ export function wordBeforeCaret(text: string, caret: number): { word: string; st
 
 /** 从 SQL 中提取 FROM / JOIN / UPDATE / INTO 后的表名（含可选的 schema 前缀） */
 export function referencedTables(sql: string): { db: string | null; table: string }[] {
-  const pattern = /\b(?:from|join|update|into)\s+([`"\[]?[\w$]+[`"\]]?(?:\s*\.\s*[`"\[]?[\w$]+[`"\]]?)?)/gi;
+  const pattern = /\b(?:from|join|update|into)\s+([`"\[]?[\p{L}\p{N}_$]+[`"\]]?(?:\s*\.\s*[`"\[]?[\p{L}\p{N}_$]+[`"\]]?)?)/giu;
   const out: { db: string | null; table: string }[] = [];
   const seen = new Set<string>();
   for (const match of sql.matchAll(pattern)) {
@@ -177,11 +178,15 @@ export async function collectSuggestions(params: CollectParams): Promise<Suggest
     wanted.push({ db: tableDb, table });
   };
   if (selectedTable) push(db, selectedTable);
+  const pgSchemaPrefix = driverOf(conn.db_type).createDialect === "postgres";
   for (const ref of referencedTables(sql)) {
     if (wanted.length >= 3) break;
-    // 前缀只有确实是库名时才当库用；PG 的 schema 前缀仍走当前库
-    const refDb = ref.db && dbs.some((name) => name.toLowerCase() === ref.db!.toLowerCase()) ? ref.db : db;
-    push(refDb, ref.table);
+    // 前缀确实是库名时按库处理；PostgreSQL 的 schema 前缀不是库名，
+    // 需保留 schema.table 形式交给后端 list_columns 定位。
+    const isDatabase = !!ref.db && dbs.some((name) => name.toLowerCase() === ref.db!.toLowerCase());
+    const refDb = isDatabase ? ref.db! : db;
+    const refTable = ref.db && !isDatabase && pgSchemaPrefix ? `${ref.db}.${ref.table}` : ref.table;
+    push(refDb, refTable);
   }
 
   const columnSets = await Promise.all(
