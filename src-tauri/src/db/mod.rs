@@ -18,6 +18,14 @@ pub mod sqlite;
 
 use crate::config::Connection;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+/// 对象存储上传进度事件名，与前端 StorageWorkspace 的监听保持一致
+pub const OSS_TRANSFER_PROGRESS_EVENT: &str = "oss:transfer-progress";
+
+/// 上传进度回调：(key, phase, 已传输字节, 总字节, 瞬时速度 B/s)
+/// phase 取值："hashing"（S3 先计算请求体哈希）/ "transfer"（实际传输）
+pub type TransferProgressFn = Arc<dyn Fn(&str, &str, u64, u64, f64) + Send + Sync>;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct TableInfo {

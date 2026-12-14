@@ -417,6 +417,18 @@ export type OssTransferRequest = {
   local_path: string;
 };
 
+/** 上传进度事件（Rust oss_transfer 每 200ms 推送一次） */
+export type OssTransferProgress = {
+  conn_id: string;
+  key: string;
+  /** hashing：计算请求体校验值（仅 S3）；transfer：传输中；preparing：前端本地占位，等首个事件 */
+  phase: "hashing" | "transfer" | "preparing";
+  transferred: number;
+  total: number;
+  /** 瞬时速度，字节/秒 */
+  speed: number;
+};
+
 export type KafkaRequest = {
   action: "metadata" | "list_topics" | "topic_detail" | "brokers" | "read" | "produce" |
     "create_topic" | "delete_topic" | "increase_partitions" | "topic_config" | "alter_config" |

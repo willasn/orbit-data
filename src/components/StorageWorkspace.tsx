@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Folder, File as FileIcon, HardDrive, Loader2, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
 import { useStore } from "../store";
@@ -11,8 +12,12 @@ import type {
   OssObjectText,
   OssPresignResult,
   OssSortMode,
+  OssTransferProgress,
 } from "../types";
 import "./StorageWorkspace.css";
+
+/** 上传进度事件名，与 Rust 侧 db::OSS_TRANSFER_PROGRESS_EVENT 保持一致 */
+const TRANSFER_PROGRESS_EVENT = "oss:transfer-progress";
 
 const PAGE_SIZES = [50, 100, 200, 500];
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico"]);
@@ -106,6 +111,7 @@ export function StorageWorkspace({ connId, initialBucket = "" }: { connId: strin
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState("");
   const [previewOpen, setPreviewOpen] = useState(true);
+  const [progress, setProgress] = useState<OssTransferProgress | null>(null);
 
   const generation = useRef(0);
   const mounted = useRef(true);
@@ -180,6 +186,23 @@ export function StorageWorkspace({ connId, initialBucket = "" }: { connId: strin
       generation.current += 1;
     };
   }, []);
+
+  // 上传进度由 Rust 侧节流推送，按连接过滤，避免多标签页互相干扰
+  useEffect(() => {
+    let disposed = false;
+    let un: (() => void) | undefined;
+    void listen<OssTransferProgress>(TRANSFER_PROGRESS_EVENT, (e) => {
+      if (!e.payload || e.payload.conn_id !== connId || !mounted.current) return;
+      setProgress(e.payload);
+    }).then((fn) => {
+      if (disposed) fn();
+      else un = fn;
+    });
+    return () => {
+      disposed = true;
+      un?.();
+    };
+  }, [connId]);
 
   // 连接变化：清空列表与全部查询条件
   useEffect(() => {
@@ -388,6 +411,7 @@ export function StorageWorkspace({ connId, initialBucket = "" }: { connId: strin
       for (const path of paths) {
         const name = baseName(path);
         const key = dir + name;
+        setProgress({ conn_id: connId, key, phase: "preparing", transferred: 0, total: 0, speed: 0 });
         // 同名对象先探测，存在则确认覆盖
         const exists = await api.ossRequest(connId, { action: "head_object", bucket, key })
           .then(() => true)
@@ -399,7 +423,10 @@ export function StorageWorkspace({ connId, initialBucket = "" }: { connId: strin
             confirmText: "覆盖",
             danger: true,
           });
-          if (!okCover) continue;
+          if (!okCover) {
+            setProgress(null);
+            continue;
+          }
         }
         try {
           await api.ossTransfer(connId, { action: "upload_file", bucket, key, local_path: path });
@@ -412,6 +439,7 @@ export function StorageWorkspace({ connId, initialBucket = "" }: { connId: strin
       if (failures.length) setError(failures.join("\n"));
       await loadPage(1, true);
     } finally {
+      setProgress(null);
       setBusy((n) => Math.max(0, n - 1));
     }
   }
@@ -475,6 +503,9 @@ export function StorageWorkspace({ connId, initialBucket = "" }: { connId: strin
   }
 
   const disabled = !available || busy > 0;
+  const uploadPct = progress && progress.total > 0
+    ? Math.min(100, Math.round((progress.transferred / progress.total) * 100))
+    : 0;
 
   return (
     <div className="oss-workspace">
@@ -507,6 +538,30 @@ export function StorageWorkspace({ connId, initialBucket = "" }: { connId: strin
       {!available && <div className="oss-alert info">连接不可用或正在编辑，请从左栏重新连接。</div>}
       {error && <div className="oss-alert" role="alert"><span className="oss-multiline">{error}</span><button onClick={() => setError("")} aria-label="关闭错误">×</button></div>}
       {notice && <div className="oss-alert info" role="status"><span>{notice}</span><button onClick={() => setNotice("")} aria-label="关闭提示">×</button></div>}
+      {progress && (
+        <div className="oss-progress" role="status" aria-live="polite">
+          <span className="oss-progress-name" title={progress.key}>{baseName(progress.key)}</span>
+          {progress.phase === "transfer" && progress.total > 0 ? (
+            <>
+              <span className="oss-progress-track">
+                <span className="oss-progress-fill" style={{ width: `${uploadPct}%` }} />
+              </span>
+              <span className="oss-progress-meta">
+                {uploadPct}% · {humanSize(progress.transferred)} / {humanSize(progress.total)}
+                {progress.speed > 0 ? ` · ${humanSize(progress.speed)}/s` : ""}
+              </span>
+            </>
+          ) : (
+            <span className="oss-progress-meta">
+              <Loader2 size={12} className="oss-spin" />
+              {progress.phase === "hashing" ? "正在计算校验值…" : "正在准备上传…"}
+              {progress.phase === "hashing" && progress.total > 0
+                ? `（${humanSize(progress.transferred)} / ${humanSize(progress.total)}）`
+                : ""}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="oss-body">
         <nav className="oss-crumbs" aria-label="路径">

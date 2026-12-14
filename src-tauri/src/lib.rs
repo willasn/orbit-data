@@ -8,7 +8,7 @@ mod update;
 
 use config::{AppConfig, ConfigStore, Connection, ModelConfig};
 use tauri::ipc::Channel;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 /// 简易唯一 ID(时间戳 + 计数,避免引入额外依赖)
 pub(crate) fn uuid_like() -> String {
@@ -203,6 +203,7 @@ async fn oss_request(
 /// 对象上传 / 下载：本地路径由系统文件对话框提供，后端流式读写
 #[tauri::command]
 async fn oss_transfer(
+    app: tauri::AppHandle,
     config: tauri::State<'_, ConfigStore>,
     sessions: tauri::State<'_, db::session::SessionStore>,
     conn_id: String,
@@ -220,10 +221,28 @@ async fn oss_transfer(
     if !sessions.snapshot().contains_key(&conn_id) {
         return Err("连接已断开，请重新连接".into());
     }
+    // 上传进度经事件推送给前端；下载不打点，避免与上传面板混淆
+    let progress_conn = conn_id.clone();
+    let emitter = app.clone();
+    let progress: db::TransferProgressFn = std::sync::Arc::new(
+        move |key, phase, transferred, total, speed| {
+            let _ = emitter.emit(
+                db::OSS_TRANSFER_PROGRESS_EVENT,
+                serde_json::json!({
+                    "conn_id": progress_conn,
+                    "key": key,
+                    "phase": phase,
+                    "transferred": transferred,
+                    "total": total,
+                    "speed": speed,
+                }),
+            );
+        },
+    );
     if matches!(conn.db_type.as_str(), "s3" | "rustfs") {
-        db::s3::transfer(&conn, request).await
+        db::s3::transfer(&conn, request, Some(progress)).await
     } else {
-        db::oss::transfer(&conn, request).await
+        db::oss::transfer(&conn, request, Some(progress)).await
     }
 }
 

@@ -6,6 +6,7 @@
 //! 凭据只从本机连接配置读取，日志与错误中不得输出密钥。
 
 use super::oss::{BucketInfo, ObjectInfo, ObjectListResult};
+use super::TransferProgressFn;
 use crate::config::Connection;
 use chrono::{DateTime, Utc};
 use futures_util::TryStreamExt;
@@ -691,18 +692,36 @@ fn presign_url(ep: &Endpoint, bucket: &str, key: &str, expires_secs: i64) -> Res
 }
 
 /// 流式计算本地文件 SHA-256（SigV4 需要请求体哈希）
-async fn sha256_file(path: &str) -> Result<String, String> {
+async fn sha256_file(
+    path: &str,
+    key: &str,
+    total: u64,
+    progress: Option<&TransferProgressFn>,
+) -> Result<String, String> {
     let mut file = tokio::fs::File::open(path)
         .await
         .map_err(|e| format!("打开本地文件失败: {e}"))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
+    let mut read: u64 = 0;
+    let mut last = Instant::now();
+    let mut last_bytes: u64 = 0;
     loop {
         let n = file.read(&mut buf).await.map_err(|e| format!("读取本地文件失败: {e}"))?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
+        read += n as u64;
+        let now = Instant::now();
+        let elapsed = now.duration_since(last).as_secs_f64();
+        if elapsed >= 0.2 || read >= total {
+            if let Some(cb) = progress {
+                cb(key, "hashing", read, total, (read - last_bytes) as f64 / elapsed.max(0.001));
+            }
+            last = now;
+            last_bytes = read;
+        }
     }
     Ok(hex(&hasher.finalize()))
 }
@@ -713,6 +732,7 @@ async fn upload_file(
     bucket: &str,
     key: &str,
     local_path: &str,
+    progress: Option<&TransferProgressFn>,
 ) -> Result<Value, String> {
     if bucket.is_empty() || key.is_empty() {
         return Err("Bucket 与对象 Key 不能为空".into());
@@ -726,12 +746,30 @@ async fn upload_file(
     let content_type = mime_guess::from_path(local_path)
         .first_or_octet_stream()
         .to_string();
-    let payload_hash = sha256_file(local_path).await?;
+    let payload_hash = sha256_file(local_path, key, meta.len(), progress).await?;
 
     let file = tokio::fs::File::open(local_path)
         .await
         .map_err(|e| format!("打开本地文件失败: {e}"))?;
-    let stream = tokio_util::io::ReaderStream::new(file);
+    // 每 200ms 汇报一次已发送字节与瞬时速度；读流受 reqwest 背压约束，可近似视为已上传量
+    let total = meta.len();
+    let key_owned = key.to_string();
+    let progress_cb = progress.cloned();
+    let mut sent: u64 = 0;
+    let mut last = Instant::now();
+    let mut last_bytes: u64 = 0;
+    let stream = tokio_util::io::ReaderStream::new(file).inspect_ok(move |chunk| {
+        sent += chunk.len() as u64;
+        let now = Instant::now();
+        let elapsed = now.duration_since(last).as_secs_f64();
+        if elapsed >= 0.2 || sent >= total {
+            if let Some(cb) = &progress_cb {
+                cb(&key_owned, "transfer", sent, total, (sent - last_bytes) as f64 / elapsed.max(0.001));
+            }
+            last = now;
+            last_bytes = sent;
+        }
+    });
     let body = reqwest::Body::wrap_stream(stream.map_err(std::io::Error::other));
 
     let req = signed(ep, http, reqwest::Method::PUT, bucket, key, &[], &payload_hash)
@@ -834,7 +872,11 @@ pub async fn request(c: &Connection, req: Value) -> Result<Value, String> {
 }
 
 /// 文件传输：upload_file / download_file
-pub async fn transfer(c: &Connection, req: Value) -> Result<Value, String> {
+pub async fn transfer(
+    c: &Connection,
+    req: Value,
+    progress: Option<TransferProgressFn>,
+) -> Result<Value, String> {
     let ep = Endpoint::of(c)?;
     let http = client(&ep)?;
     let action = str_field(&req, "action");
@@ -843,7 +885,7 @@ pub async fn transfer(c: &Connection, req: Value) -> Result<Value, String> {
     let path = str_field(&req, "local_path");
     match action.as_str() {
         "upload_file" => {
-            let result = upload_file(&ep, &http, &bucket, &key, &path).await;
+            let result = upload_file(&ep, &http, &bucket, &key, &path, progress.as_ref()).await;
             cache_clear();
             result
         }
@@ -1020,6 +1062,7 @@ mod tests {
                 "key": key,
                 "local_path": local.to_string_lossy(),
             }),
+            None,
         )
         .await
         .expect("上传失败");
@@ -1104,6 +1147,7 @@ mod tests {
                 "key": key,
                 "local_path": downloaded.to_string_lossy(),
             }),
+            None,
         )
         .await
         .expect("下载失败");
@@ -1122,6 +1166,7 @@ mod tests {
                 "key": del_key,
                 "local_path": tmp_local.to_string_lossy(),
             }),
+            None,
         )
         .await
         .expect("上传待删除对象失败");
