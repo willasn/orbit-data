@@ -1,0 +1,4 @@
+[build]
+# Rust 增量编译缓存（target/debug/incremental）曾增长到数 GB，
+# 本项目单 lib + 单 bin，增量收益有限，直接关闭以控制 target 体积。
+incremental = false
